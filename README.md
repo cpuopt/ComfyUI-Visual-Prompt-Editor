@@ -39,7 +39,7 @@
   <img src="./docs/images/modal-settings-ai.png" alt="VS Code Appearance Settings and AI Copilot Dock" width="900" />
 </p>
 
-- Every VS Code-style visual option (active-line top/bottom hairline border, active line-number highlight, line numbers, word wrap, bracket matching, selection match highlights, and chrome style) has an individual toggle in **Settings → General**, alongside the expandable multimodal **AI Copilot** dock.
+- Every VS Code-style visual option (active-line top/bottom hairline border, active line-number highlight, line numbers, word wrap, bracket matching, selection match highlights, and chrome style) plus per-theme custom editor colors has an individual toggle in **Settings → Appearance**, alongside the expandable multimodal **AI Copilot** dock.
 
 ---
 
@@ -57,7 +57,7 @@
   - Known tags translate instantaneously from the local dictionary; unknown tags and sentences translate incrementally with content-hash caching via Bing, Alibaba, Youdao, LLM, or custom endpoints.
 - **VS Code-Style Editor Appearance & Quick Formatting**
   - `Alt+Shift+F` once formats tags/whitespace and refreshes translation; pressing `Alt+Shift+F` twice quickly prompts to split natural-language prose into one sentence per line.
-  - Configurable VS Code-style visuals (each with an independent toggle in **Settings → General**): active-line top/bottom hairline border, active line-number highlight, line numbers, word wrap, bracket matching (`()` `[]` `{}`), selection occurrence highlights, and VS Code-style scrollbar/selection/caret.
+  - Configurable VS Code-style visuals & per-theme custom colors (each with an independent toggle in **Settings → Appearance**): active-line top/bottom hairline border, active line-number highlight, line numbers, word wrap, bracket matching (`()` `[]` `{}`), selection occurrence highlights, VS Code-style scrollbar/selection/caret, and custom editor/text/translation/gutter/selection colors.
 - **Multi-Image Reference Preview (Up to 8 Images)**
   - Attach reference images via paste, drag-and-drop, local upload, or URL with thumbnail switching and lightbox zoom.
   - Preview metadata is stored in `node.properties.vpe_meta`, so swapping reference images never invalidates ComfyUI execution caching.
