@@ -1,0 +1,1258 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  Undo2,
+  Redo2,
+  EyeOff,
+  Rows3,
+  Columns2,
+  RefreshCw,
+  Sparkles,
+  Sun,
+  Moon,
+  Settings,
+  X,
+  Minus,
+  Plus,
+  Ban,
+  Maximize2,
+  Minimize2,
+} from "@lucide/vue";
+import { AICopilotController, type DiffPreviewSession } from "@/ai/copilot";
+import type { VpeApiClient } from "@/api/client";
+import {
+  type ActiveSelectionInfo,
+  type AutocompleteState,
+  VisualPromptCmEditor,
+} from "@/editor/cmEditor";
+import { EditStateMachine } from "@/editor/stateMachine";
+import { parsePromptCst } from "@/parser/cst";
+import {
+  formatNaturalLanguageOneSentencePerLine,
+  formatPromptText,
+} from "@/parser/formatter";
+import { TranslationController, type TranslationViewState } from "@/translation/controller";
+import {
+  MAX_PREVIEW_IMAGES,
+  type CustomLLMPreset,
+  type EditorAppearanceConfig,
+  type LLMPresetId,
+  type PublicConfig,
+  type TranslationDisplayMode,
+  type VpeModalBounds,
+  type VpePreviewCollection,
+  type VpePreviewItem,
+} from "@/types";
+import {
+  createPreviewId,
+  getActivePreviewItem,
+  normalizePreviewCollection,
+} from "@/utils/previewHelper";
+import Button from "@/components/ui/button/Button.vue";
+import SimpleTooltip from "@/components/ui/tooltip/SimpleTooltip.vue";
+import ResizablePanelGroup from "@/components/ui/resizable/ResizablePanelGroup.vue";
+import ResizablePanel from "@/components/ui/resizable/ResizablePanel.vue";
+import ResizableHandle from "@/components/ui/resizable/ResizableHandle.vue";
+import LeftRail from "./LeftRail.vue";
+import AiCommandDock from "./AiCommandDock.vue";
+import SettingsDrawer from "./SettingsDrawer.vue";
+import PromptAutocomplete from "./PromptAutocomplete.vue";
+import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+
+const THEME_STORAGE_KEY = "vpe_modal_theme";
+const VIEWPORT_MARGIN = 8;
+const MIN_SHELL_WIDTH = 640;
+const MIN_SHELL_HEIGHT = 440;
+const DOUBLE_FORMAT_WINDOW_MS = 2000;
+
+const props = defineProps<{
+  api: VpeApiClient;
+  initialText: string;
+  previewCollection: VpePreviewCollection;
+  initialBounds?: VpeModalBounds | null;
+  initialTranslationMode?: TranslationDisplayMode;
+  dictKeys: Set<string>;
+  config: PublicConfig;
+  onTextSync: (newText: string) => void;
+  onPreviewCollectionChange?: (collection: VpePreviewCollection) => void;
+  onBoundsChange?: (bounds: VpeModalBounds) => void;
+  onTranslationModeChange?: (mode: TranslationDisplayMode) => void;
+  onConfigUpdated: (cfg: PublicConfig) => void;
+  onDictSynced: () => Promise<void>;
+  onClose: () => void;
+}>();
+
+const config = ref<PublicConfig>(props.config);
+const previewCollectionRef = ref<VpePreviewCollection>(
+  normalizePreviewCollection(props.previewCollection.items, props.previewCollection.active_index)
+);
+const dictKeysRef = ref<Set<string>>(props.dictKeys);
+const statusMessage = ref("就绪");
+const isDark = ref(false);
+try {
+  isDark.value = localStorage.getItem(THEME_STORAGE_KEY) === "dark";
+} catch {
+  isDark.value = false;
+}
+
+// Header & Translation state
+const canUndo = ref(false);
+const canRedo = ref(false);
+const transMode = ref<TranslationDisplayMode>(props.initialTranslationMode ?? "interleaved");
+const translationError = ref<string | null>(null);
+
+// Selection & AI Dock state
+const activeSelection = ref<ActiveSelectionInfo | null>(null);
+const floatingToolbarPos = ref({ x: 0, y: 0, visible: false });
+const autocompleteState = ref<AutocompleteState>({
+  open: false,
+  query: "",
+  from: 0,
+  to: 0,
+  items: [],
+  activeIndex: 0,
+  anchorLeft: 0,
+  anchorTop: 0,
+  anchorBottom: 0,
+});
+const aiDockCollapsed = ref(true);
+const activePreset = ref<LLMPresetId>("local_rewrite");
+const activeCustomPreset = ref<CustomLLMPreset | null>(null);
+const instruction = ref("");
+const useNodePreview = ref(true);
+const tempImageUri = ref<string | null>(null);
+const activeDiff = ref<DiffPreviewSession | null>(null);
+const llmLoading = ref(false);
+let llmRequestSeq = 0;
+
+// Settings Drawer state
+const settingsOpen = ref(false);
+const settingsTab = ref("general");
+const previewAppearance = ref<Partial<EditorAppearanceConfig> | null>(null);
+
+const effectiveAppearance = computed<Partial<EditorAppearanceConfig> | undefined>(
+  () => previewAppearance.value ?? config.value.editor_appearance
+);
+
+const editorColorStyleVars = computed<Record<string, string>>(() => {
+  const palette = effectiveAppearance.value?.colors?.[isDark.value ? "dark" : "light"];
+  if (!palette) return {};
+  const vars: Record<string, string> = {};
+  const validHex = (v: string | undefined) =>
+    typeof v === "string" && /^#[0-9a-fA-F]{3,8}$/.test(v.trim()) ? v.trim() : "";
+
+  const editorBg = validHex(palette.editor_bg);
+  if (editorBg) vars["--vpe-editor-bg"] = editorBg;
+
+  const textColor = validHex(palette.text_color);
+  if (textColor) vars["--vpe-editor-fg"] = textColor;
+
+  const transText = validHex(palette.translation_text);
+  if (transText) vars["--vpe-trans-text"] = transText;
+
+  const gutterText = validHex(palette.gutter_text);
+  if (gutterText) vars["--vpe-gutter-fg"] = gutterText;
+
+  const activeGutter = validHex(palette.active_gutter_text);
+  if (activeGutter) vars["--vpe-active-gutter-fg"] = activeGutter;
+
+  const activeLineBorder = validHex(palette.active_line_border);
+  if (activeLineBorder) vars["--vpe-active-line-border"] = activeLineBorder;
+
+  const selectionBg = validHex(palette.selection_bg);
+  if (selectionBg) {
+    vars["--vpe-selection-bg"] = `color-mix(in srgb, ${selectionBg} 42%, transparent)`;
+    vars["--vpe-vscode-selection-bg"] = `color-mix(in srgb, ${selectionBg} 48%, transparent)`;
+  }
+
+  const accentColor = validHex(palette.accent_color);
+  if (accentColor) {
+    vars["--vpe-highlight"] = accentColor;
+    vars["--vpe-highlight-soft"] = `color-mix(in srgb, ${accentColor} 10%, transparent)`;
+    vars["--vpe-caret-color"] = accentColor;
+  }
+
+  return vars;
+});
+
+function onPreviewAppearance(next: EditorAppearanceConfig) {
+  previewAppearance.value = next;
+  editor?.setAppearance(next);
+}
+
+watch(settingsOpen, (open) => {
+  if (!open && previewAppearance.value) {
+    previewAppearance.value = null;
+    editor?.setAppearance(config.value.editor_appearance);
+  }
+});
+
+// Alt+Shift+F format shortcut & double-press sentence split confirmation
+const splitSentencesConfirmOpen = ref(false);
+let lastFormatShortcutAt = 0;
+
+// DOM refs
+const shellEl = ref<HTMLDivElement | null>(null);
+const stageHeaderEl = ref<HTMLElement | null>(null);
+const cmHostEl = ref<HTMLDivElement | null>(null);
+const resizeHandleEl = ref<HTMLDivElement | null>(null);
+const aiDockRef = ref<InstanceType<typeof AiCommandDock> | null>(null);
+const leftRailWrapEl = ref<HTMLDivElement | null>(null);
+const dockContainerEl = ref<HTMLDivElement | null>(null);
+
+// Core controllers
+const fsm = new EditStateMachine(props.initialText, props.dictKeys);
+const copilot = new AICopilotController(props.api);
+let editor: VisualPromptCmEditor | null = null;
+let translation: TranslationController | null = null;
+let dockResizeObserver: ResizeObserver | null = null;
+
+function updateHistoryButtons() {
+  canUndo.value = fsm.canUndoDocument();
+  canRedo.value = fsm.canRedoDocument();
+}
+
+function toggleTheme() {
+  isDark.value = !isDark.value;
+  try {
+    localStorage.setItem(THEME_STORAGE_KEY, isDark.value ? "dark" : "light");
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function setTranslationMode(mode: TranslationDisplayMode) {
+  transMode.value = mode;
+  props.onTranslationModeChange?.(mode);
+  translation?.setMode(mode);
+  if (mode !== "off" && editor) {
+    void translation?.translateOnCommit(
+      parsePromptCst(editor.getText(), dictKeysRef.value),
+      config.value.translation.auto_translate_on_exit
+    );
+  }
+}
+
+function onRefreshTranslation() {
+  if (!editor) return;
+  if (transMode.value === "off") {
+    transMode.value = "interleaved";
+    props.onTranslationModeChange?.("interleaved");
+    translation?.setMode("interleaved");
+  }
+  statusMessage.value = "正在刷新翻译...";
+  void translation?.translateOnCommit(parsePromptCst(editor.getText(), dictKeysRef.value), true);
+}
+
+function applyFormattedTextAndTranslate(formatted: string, statusText: string) {
+  if (!editor) return;
+  const current = editor.getText();
+  if (formatted !== current) {
+    editor.replaceDocSilently(formatted);
+    fsm.applyDiscreteCommand(formatted);
+  }
+  if (transMode.value === "off") {
+    transMode.value = "interleaved";
+    props.onTranslationModeChange?.("interleaved");
+    translation?.setMode("interleaved");
+  }
+  statusMessage.value = statusText;
+  void translation?.translateOnCommit(parsePromptCst(formatted, dictKeysRef.value), true);
+}
+
+function onFormatAndTranslate() {
+  if (!editor) return;
+  const formatted = formatPromptText(editor.getText(), dictKeysRef.value, {
+    autoSpaceAfterComma: config.value.auto_space_after_comma ?? true,
+  });
+  applyFormattedTextAndTranslate(formatted, "已整理格式并刷新翻译...");
+}
+
+function onConfirmSplitSentencesPerLine() {
+  if (!editor) return;
+  const formatted = formatNaturalLanguageOneSentencePerLine(
+    editor.getText(),
+    dictKeysRef.value,
+    {
+      autoSpaceAfterComma: config.value.auto_space_after_comma ?? true,
+    }
+  );
+  applyFormattedTextAndTranslate(formatted, "已将自然语言格式化为每句独占一行并刷新翻译...");
+  editor.view.focus();
+}
+
+function onCancelSplitSentencesPerLine() {
+  editor?.view.focus();
+}
+
+function renderTranslation(state: TranslationViewState) {
+  if (state.mode === "off") {
+    translationError.value = null;
+    editor?.setInterleavedSpanTranslations([]);
+    return;
+  }
+
+  translationError.value = state.error
+    ? `外部翻译提示（词典译文已保留）：${state.error}`
+    : null;
+
+  if (state.mode === "interleaved") {
+    editor?.setInterleavedSpanTranslations(state.spanEntries);
+    if (!state.loading && !state.error && !llmLoading.value) {
+      statusMessage.value = "就绪";
+    }
+    return;
+  }
+
+  const fullText = state.rows
+    .map((r) => r.translatedText.trim())
+    .filter(Boolean)
+    .join("\n");
+  editor?.setBlockTranslation(fullText);
+  if (!state.loading && !state.error && !llmLoading.value) {
+    statusMessage.value = "就绪";
+  }
+}
+
+// Viewport clamping & bounds persistence
+function clampShellToViewport() {
+  const el = shellEl.value;
+  if (!el) return;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const maxW = Math.max(320, vw - VIEWPORT_MARGIN * 2);
+  const maxH = Math.max(240, vh - VIEWPORT_MARGIN * 2);
+  const rect = el.getBoundingClientRect();
+
+  const clampedW = Math.min(Math.max(Math.min(MIN_SHELL_WIDTH, maxW), rect.width), maxW);
+  const clampedH = Math.min(Math.max(Math.min(MIN_SHELL_HEIGHT, maxH), rect.height), maxH);
+  const clampedLeft = Math.min(Math.max(VIEWPORT_MARGIN, rect.left), vw - VIEWPORT_MARGIN - clampedW);
+  const clampedTop = Math.min(Math.max(VIEWPORT_MARGIN, rect.top), vh - VIEWPORT_MARGIN - clampedH);
+
+  el.style.position = "fixed";
+  el.style.margin = "0";
+  el.style.width = `${Math.round(clampedW)}px`;
+  el.style.height = `${Math.round(clampedH)}px`;
+  el.style.left = `${Math.round(clampedLeft)}px`;
+  el.style.top = `${Math.round(clampedTop)}px`;
+}
+
+function emitCurrentBounds() {
+  const el = shellEl.value;
+  if (!props.onBoundsChange || !el) return;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return;
+  props.onBoundsChange({
+    left: Math.round(rect.left),
+    top: Math.round(rect.top),
+    width: Math.round(rect.width),
+    height: Math.round(rect.height),
+  });
+}
+
+function onHeaderMouseDown(e: MouseEvent) {
+  if (e.button !== 0 || !shellEl.value) return;
+  const target = e.target as HTMLElement | null;
+  if (target && target.closest("button, input, select, textarea, a")) {
+    return;
+  }
+  e.preventDefault();
+  const el = shellEl.value;
+  const rect = el.getBoundingClientRect();
+  el.style.position = "fixed";
+  el.style.left = `${rect.left}px`;
+  el.style.top = `${rect.top}px`;
+  el.style.width = `${rect.width}px`;
+  el.style.height = `${rect.height}px`;
+  el.style.margin = "0";
+
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const startLeft = rect.left;
+  const startTop = rect.top;
+
+  const onMove = (ev: MouseEvent) => {
+    el.style.left = `${startLeft + (ev.clientX - startX)}px`;
+    el.style.top = `${startTop + (ev.clientY - startY)}px`;
+    updateFloatingToolbarPos();
+  };
+  const onUp = () => {
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    clampShellToViewport();
+    emitCurrentBounds();
+    updateFloatingToolbarPos();
+  };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+}
+
+function onResizeMouseDown(e: MouseEvent) {
+  if (e.button !== 0 || !shellEl.value) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const el = shellEl.value;
+  const rect = el.getBoundingClientRect();
+  el.style.position = "fixed";
+  el.style.left = `${rect.left}px`;
+  el.style.top = `${rect.top}px`;
+  el.style.width = `${rect.width}px`;
+  el.style.height = `${rect.height}px`;
+  el.style.margin = "0";
+
+  const startX = e.clientX;
+  const startY = e.clientY;
+  const startW = rect.width;
+  const startH = rect.height;
+
+  const onMove = (ev: MouseEvent) => {
+    const nextW = Math.max(MIN_SHELL_WIDTH, startW + (ev.clientX - startX));
+    const nextH = Math.max(MIN_SHELL_HEIGHT, startH + (ev.clientY - startY));
+    el.style.width = `${nextW}px`;
+    el.style.height = `${nextH}px`;
+    updateFloatingToolbarPos();
+  };
+  const onUp = () => {
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    clampShellToViewport();
+    emitCurrentBounds();
+    updateFloatingToolbarPos();
+  };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+}
+
+function updateDockClearance() {
+  const dockEl = aiDockRef.value?.dockWrapEl;
+  const el = shellEl.value;
+  if (!dockEl || !el) return;
+  const dockHeight = dockEl.getBoundingClientRect().height || dockEl.offsetHeight;
+  const clearance = Math.max(56, Math.ceil(dockHeight) + 34);
+  el.style.setProperty("--vpe-dock-clearance", `${clearance}px`);
+}
+
+// Editor actions
+function onUndo() {
+  const prev = fsm.undoDocument();
+  if (prev !== null) {
+    editor?.replaceDocSilently(prev);
+    props.onTextSync(prev);
+    updateHistoryButtons();
+  }
+}
+
+function onRedo() {
+  const next = fsm.redoDocument();
+  if (next !== null) {
+    editor?.replaceDocSilently(next);
+    props.onTextSync(next);
+    updateHistoryButtons();
+  }
+}
+
+// AI Dock handlers
+function onSelectMode(mode: LLMPresetId) {
+  activePreset.value = mode;
+  if (activeCustomPreset.value && activeCustomPreset.value.preset_id !== mode) {
+    activeCustomPreset.value = null;
+  }
+  aiDockRef.value?.focusInput();
+}
+
+function onLoadCustomPreset(preset: CustomLLMPreset) {
+  const normalizedMode: LLMPresetId =
+    preset.preset_id === "image_reverse_infer" ? "image_reverse_infer" : "local_rewrite";
+  activeCustomPreset.value = { ...preset, preset_id: normalizedMode };
+  activePreset.value = normalizedMode;
+  if (preset.instruction) {
+    instruction.value = preset.instruction;
+  }
+  statusMessage.value = `已加载预设：${preset.name}`;
+  aiDockRef.value?.focusInput();
+}
+
+function onClearCustomPreset() {
+  activeCustomPreset.value = null;
+  statusMessage.value = "已恢复默认系统提示词";
+}
+
+function blobToDataUri(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Failed to read image file"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function onAttachVisionFile(file: Blob, sourceLabel: string) {
+  try {
+    const uri = await blobToDataUri(file);
+    copilot.setTempImage(uri);
+    tempImageUri.value = uri;
+    useNodePreview.value = false;
+    if (activePreset.value !== "image_reverse_infer") {
+      activePreset.value = "image_reverse_infer";
+    }
+    statusMessage.value = sourceLabel;
+  } catch {
+    statusMessage.value = "读取图片失败";
+  }
+}
+
+function onClearVisionImage() {
+  copilot.setTempImage(null);
+  tempImageUri.value = null;
+}
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (typeof err === "object" && err !== null && (err as { name?: string }).name === "AbortError")
+  );
+}
+
+function onCancelLlm() {
+  if (!llmLoading.value) return;
+  llmRequestSeq += 1;
+  copilot.cancel();
+  llmLoading.value = false;
+  fsm.exitDiffPreview();
+  statusMessage.value = "已取消 LLM 调用";
+}
+
+async function onRunLlm() {
+  if (!editor) return;
+  const presetId = activePreset.value;
+  const { text: selectedText, range } = editor.getSelectedOrActiveText();
+  const instr = instruction.value.trim();
+
+  if (presetId === "local_rewrite" && !instr && !selectedText.trim() && !editor.getText().trim()) {
+    statusMessage.value = "请先输入提示词内容或修改要求";
+    aiDockRef.value?.focusInput();
+    return;
+  }
+
+  let nodeAssetHash: string | null = null;
+  const savedTemp = copilot.getTempImage();
+  if (presetId === "image_reverse_infer") {
+    if (useNodePreview.value) {
+      nodeAssetHash = getActivePreviewItem(previewCollectionRef.value)?.asset_hash ?? null;
+      if (!nodeAssetHash) {
+        statusMessage.value = "当前节点未设置参考图，请先设置或取消勾选并单独上传图片";
+        return;
+      }
+      copilot.setTempImage(null);
+    } else if (!savedTemp) {
+      statusMessage.value = "请先点击「上传图片」选择反推图片，或勾选「使用节点参考图」";
+      return;
+    }
+  } else {
+    copilot.setTempImage(null);
+  }
+
+  const seq = ++llmRequestSeq;
+  llmLoading.value = true;
+  const modeLabel = presetId === "image_reverse_infer" ? "反推" : "修改";
+  statusMessage.value = `正在调用 LLM（${modeLabel}）...`;
+  try {
+    fsm.enterDiffPreview();
+    const session = await copilot.runPreset({
+      presetId,
+      selectedText,
+      fullText: editor.getText(),
+      targetRange: range,
+      instruction: instr,
+      systemPromptOverride:
+        activeCustomPreset.value && activeCustomPreset.value.preset_id === presetId
+          ? activeCustomPreset.value.system_prompt || undefined
+          : undefined,
+      nodeAssetHash,
+    });
+    if (seq !== llmRequestSeq) return;
+    activeDiff.value = session;
+    statusMessage.value = "AI 生成完成，请确认 Diff";
+  } catch (err: unknown) {
+    if (seq !== llmRequestSeq) return;
+    fsm.exitDiffPreview();
+    if (isAbortError(err)) {
+      statusMessage.value = "已取消 LLM 调用";
+    } else {
+      statusMessage.value = err instanceof Error ? `LLM 错误：${err.message}` : "LLM 请求失败";
+    }
+  } finally {
+    copilot.setTempImage(savedTemp);
+    if (seq === llmRequestSeq) {
+      llmLoading.value = false;
+    }
+  }
+}
+
+function onDiscardDiff() {
+  activeDiff.value = null;
+  fsm.exitDiffPreview();
+  statusMessage.value = "已丢弃 AI 变更";
+}
+
+function onApplyDiff() {
+  if (!activeDiff.value || !editor) return;
+  const merged = copilot.applyDiffToFullText(editor.getText(), activeDiff.value);
+  editor.replaceDocSilently(merged);
+  fsm.exitDiffPreview(merged);
+  activeDiff.value = null;
+  statusMessage.value = "已应用 AI 变更（记为 1 条原子撤销）";
+}
+
+function onConfigUpdated(updated: PublicConfig) {
+  config.value = updated;
+  previewAppearance.value = null;
+  props.onConfigUpdated(updated);
+  editor?.setAppearance(updated.editor_appearance);
+  if (activeCustomPreset.value) {
+    const refreshed = (updated.llm.custom_presets ?? []).find(
+      (item) => item.id === activeCustomPreset.value?.id
+    );
+    activeCustomPreset.value = refreshed ?? null;
+  }
+}
+
+function commitPreviewCollection(next: VpePreviewCollection) {
+  const normalized = normalizePreviewCollection(next.items, next.active_index);
+  previewCollectionRef.value = normalized;
+  props.onPreviewCollectionChange?.(normalized);
+}
+
+function onSelectNodePreview(index: number) {
+  const cur = previewCollectionRef.value;
+  if (cur.items.length === 0) return;
+  const clamped = Math.max(0, Math.min(index, cur.items.length - 1));
+  if (clamped === cur.active_index) return;
+  commitPreviewCollection({ items: cur.items, active_index: clamped });
+}
+
+async function onUploadNodePreviewFile(file: Blob, mode: "append" | "replace") {
+  const cur = previewCollectionRef.value;
+  if (mode === "append" && cur.items.length >= MAX_PREVIEW_IMAGES) {
+    statusMessage.value = `最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`;
+    return;
+  }
+  statusMessage.value = "正在上传参考图...";
+  try {
+    const uploaded = await props.api.uploadImageBlob(
+      file,
+      config.value.embed_base64_in_workflow
+    );
+    const newItem: VpePreviewItem = {
+      id: createPreviewId(),
+      source_url: "",
+      asset_hash: uploaded.asset_hash,
+      inline_base64: uploaded.inline_base64 ?? null,
+    };
+    if (mode === "replace" && cur.items.length > 0) {
+      const idx = Math.max(0, Math.min(cur.active_index, cur.items.length - 1));
+      const nextItems = [...cur.items];
+      nextItems[idx] = { ...newItem, id: cur.items[idx].id };
+      commitPreviewCollection({ items: nextItems, active_index: idx });
+      statusMessage.value = "已替换当前参考图";
+    } else {
+      const nextItems = [...cur.items, newItem];
+      commitPreviewCollection({ items: nextItems, active_index: nextItems.length - 1 });
+      statusMessage.value = `已追加参考图（共 ${nextItems.length} 张）`;
+    }
+  } catch (err: unknown) {
+    statusMessage.value = err instanceof Error ? `上传参考图失败：${err.message}` : "上传参考图失败";
+  }
+}
+
+async function onPasteNodePreview(e: ClipboardEvent) {
+  const cd = e.clipboardData;
+  if (!cd) return;
+
+  if (cd.items) {
+    for (const item of Array.from(cd.items)) {
+      if (item.type.startsWith("image/")) {
+        const blob = item.getAsFile();
+        if (blob) {
+          e.preventDefault();
+          e.stopPropagation();
+          await onUploadNodePreviewFile(blob, "append");
+          return;
+        }
+      }
+    }
+  }
+
+  const html = cd.getData("text/html") || "";
+  const imgMatch = html.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+  const plain = (cd.getData("text/plain") || "").trim();
+  const url = imgMatch?.[1] || (/^https?:\/\//i.test(plain) ? plain : "");
+  if (url) {
+    e.preventDefault();
+    e.stopPropagation();
+    const cur = previewCollectionRef.value;
+    if (cur.items.length >= MAX_PREVIEW_IMAGES) {
+      statusMessage.value = `最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`;
+      return;
+    }
+    statusMessage.value = "正在获取粘贴的参考图...";
+    try {
+      const cached = await props.api.cacheImageUrl(url, config.value.embed_base64_in_workflow);
+      const newItem: VpePreviewItem = {
+        id: createPreviewId(),
+        source_url: url,
+        asset_hash: cached.asset_hash,
+        inline_base64: cached.inline_base64 ?? null,
+      };
+      const nextItems = [...cur.items, newItem];
+      commitPreviewCollection({ items: nextItems, active_index: nextItems.length - 1 });
+      statusMessage.value = `已追加参考图（共 ${nextItems.length} 张）`;
+    } catch (err: unknown) {
+      statusMessage.value = err instanceof Error ? `获取参考图失败：${err.message}` : "获取参考图失败";
+    }
+  }
+}
+
+function onRemoveNodePreview(index: number) {
+  const cur = previewCollectionRef.value;
+  if (index < 0 || index >= cur.items.length) return;
+  const nextItems = cur.items.filter((_, i) => i !== index);
+  let nextActive = cur.active_index;
+  if (nextItems.length === 0) {
+    nextActive = 0;
+  } else if (index < nextActive) {
+    nextActive -= 1;
+  } else if (nextActive >= nextItems.length) {
+    nextActive = nextItems.length - 1;
+  }
+  commitPreviewCollection({ items: nextItems, active_index: nextActive });
+  statusMessage.value = nextItems.length > 0 ? `已删除参考图（剩余 ${nextItems.length} 张）` : "已清除节点参考图";
+}
+
+function onClearAllNodePreviews() {
+  commitPreviewCollection({ items: [], active_index: 0 });
+  statusMessage.value = "已清空节点参考图";
+}
+
+function onReorderNodePreviews(fromIndex: number, toIndex: number) {
+  const cur = previewCollectionRef.value;
+  if (
+    fromIndex < 0 ||
+    fromIndex >= cur.items.length ||
+    toIndex < 0 ||
+    toIndex >= cur.items.length ||
+    fromIndex === toIndex
+  ) {
+    return;
+  }
+  const activeId = cur.items[cur.active_index]?.id;
+  const nextItems = [...cur.items];
+  const [moved] = nextItems.splice(fromIndex, 1);
+  nextItems.splice(toIndex, 0, moved);
+  const nextActive = activeId ? Math.max(0, nextItems.findIndex((it) => it.id === activeId)) : 0;
+  commitPreviewCollection({ items: nextItems, active_index: nextActive });
+}
+
+function setPreviewCollection(next: VpePreviewCollection) {
+  previewCollectionRef.value = normalizePreviewCollection(next.items, next.active_index);
+}
+
+function setDictKeys(keys: Set<string>) {
+  dictKeysRef.value = keys;
+  editor?.setDictKeys(keys);
+  statusMessage.value = `词典已更新（${keys.size.toLocaleString()} 词）`;
+  if (editor) {
+    const cst = parsePromptCst(editor.getText(), keys);
+    void translation?.translateOnCommit(cst, false);
+  }
+}
+
+defineExpose({ setDictKeys, setPreviewCollection, emitCurrentBounds });
+
+let toolbarPosRaf: number | null = null;
+
+function updateFloatingToolbarPos() {
+  if (!activeSelection.value || !editor) {
+    floatingToolbarPos.value = { x: 0, y: 0, visible: false };
+    return;
+  }
+  const anchor = editor.getActiveRangeAnchor();
+  if (!anchor || !anchor.visible) {
+    floatingToolbarPos.value = { x: 0, y: 0, visible: false };
+    return;
+  }
+  floatingToolbarPos.value = anchor;
+}
+
+function scheduleFloatingToolbarPos() {
+  if (toolbarPosRaf !== null) {
+    window.cancelAnimationFrame(toolbarPosRaf);
+  }
+  toolbarPosRaf = window.requestAnimationFrame(() => {
+    toolbarPosRaf = null;
+    updateFloatingToolbarPos();
+  });
+}
+
+const keyCaptureHandler = (e: KeyboardEvent) => {
+  if (!shellEl.value?.contains(document.activeElement)) return;
+  if (
+    e.altKey &&
+    e.shiftKey &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    (e.code === "KeyF" || e.key.toLowerCase() === "f")
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat || splitSentencesConfirmOpen.value) return;
+    const now = Date.now();
+    if (now - lastFormatShortcutAt <= DOUBLE_FORMAT_WINDOW_MS) {
+      lastFormatShortcutAt = 0;
+      splitSentencesConfirmOpen.value = true;
+    } else {
+      lastFormatShortcutAt = now;
+      onFormatAndTranslate();
+    }
+    return;
+  }
+  if (!["Alt", "Shift", "Control", "Meta"].includes(e.key)) {
+    lastFormatShortcutAt = 0;
+  }
+  if ((e.ctrlKey || e.metaKey) && (e.key === "+" || e.key === "=" || e.key === "-")) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.key === "-") {
+      editor?.shrinkSelection();
+    } else {
+      editor?.expandSelection();
+    }
+  }
+};
+
+const windowResizeHandler = () => {
+  clampShellToViewport();
+  scheduleFloatingToolbarPos();
+};
+
+const editorScrollHandler = () => {
+  updateFloatingToolbarPos();
+  editor?.refreshAutocompleteAnchor();
+};
+
+onMounted(() => {
+  if (props.initialBounds && shellEl.value) {
+    shellEl.value.style.position = "fixed";
+    shellEl.value.style.left = `${props.initialBounds.left}px`;
+    shellEl.value.style.top = `${props.initialBounds.top}px`;
+    shellEl.value.style.width = `${props.initialBounds.width}px`;
+    shellEl.value.style.height = `${props.initialBounds.height}px`;
+    shellEl.value.style.margin = "0";
+    clampShellToViewport();
+  }
+
+  translation = new TranslationController(props.api, (state) => renderTranslation(state));
+  translation.setMode(transMode.value);
+
+  if (cmHostEl.value) {
+    editor = new VisualPromptCmEditor({
+      parent: cmHostEl.value,
+      initialText: props.initialText,
+      api: props.api,
+      fsm,
+      dictKeys: dictKeysRef.value,
+      appearance: config.value.editor_appearance,
+      getReplaceUnderscore: () => config.value.replace_underscore_with_space,
+      getAutoSpaceAfterComma: () => config.value.auto_space_after_comma ?? true,
+      isInternalToolbarElement: (el) =>
+        Boolean(
+          el instanceof Node &&
+            (leftRailWrapEl.value?.contains(el) ||
+              stageHeaderEl.value?.contains(el) ||
+              dockContainerEl.value?.contains(el) ||
+              Boolean(
+                el instanceof HTMLElement &&
+                  (el.closest("[data-vpe-floating-toolbar]") ||
+                    el.closest("[data-vpe-autocomplete]"))
+              ))
+        ),
+      onActiveSelectionChange: (info) => {
+        activeSelection.value = info;
+        if (info) {
+          scheduleFloatingToolbarPos();
+        } else {
+          floatingToolbarPos.value = { x: 0, y: 0, visible: false };
+        }
+      },
+      onAutocompleteChange: (state) => {
+        autocompleteState.value = state;
+      },
+      onLayoutChange: () => {
+        if (activeSelection.value) {
+          scheduleFloatingToolbarPos();
+        }
+      },
+    });
+    editor.view.scrollDOM.addEventListener("scroll", editorScrollHandler, { passive: true });
+  }
+
+  fsm.onCommit((evt) => {
+    updateHistoryButtons();
+    props.onTextSync(evt.text);
+    void translation?.translateOnCommit(evt.cst, config.value.translation.auto_translate_on_exit);
+  });
+  updateHistoryButtons();
+
+  window.addEventListener("keydown", keyCaptureHandler, true);
+  window.addEventListener("resize", windowResizeHandler);
+
+  updateDockClearance();
+  if (typeof ResizeObserver !== "undefined" && aiDockRef.value?.dockWrapEl) {
+    dockResizeObserver = new ResizeObserver(() => updateDockClearance());
+    dockResizeObserver.observe(aiDockRef.value.dockWrapEl);
+  }
+
+  if (transMode.value !== "off") {
+    void translation.translateOnCommit(parsePromptCst(props.initialText, dictKeysRef.value), false);
+  }
+});
+
+onBeforeUnmount(() => {
+  emitCurrentBounds();
+  if (toolbarPosRaf !== null) {
+    window.cancelAnimationFrame(toolbarPosRaf);
+    toolbarPosRaf = null;
+  }
+  editor?.view.scrollDOM.removeEventListener("scroll", editorScrollHandler);
+  window.removeEventListener("keydown", keyCaptureHandler, true);
+  window.removeEventListener("resize", windowResizeHandler);
+  dockResizeObserver?.disconnect();
+  translation?.cancelInFlight();
+  copilot.cancel();
+  editor?.destroy();
+});
+</script>
+
+<template>
+  <div
+    :class="[
+      'vpe-root fixed inset-0 z-[10000] flex items-center justify-center pointer-events-none',
+      isDark && 'dark',
+    ]"
+  >
+    <div
+      ref="shellEl"
+      class="pointer-events-auto relative flex w-[min(1260px,93vw)] h-[min(820px,88vh)] min-w-[640px] min-h-[440px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] bg-background text-foreground rounded-xl border border-border shadow-2xl overflow-hidden"
+    >
+      <ResizablePanelGroup direction="horizontal" auto-save-id="vpe_modal_left_rail" class="flex-1 min-w-0 min-h-0">
+        <!-- 1. Left Rail (Resizable) -->
+        <ResizablePanel :default-size="22" :min-size="14" :max-size="45" class="min-w-0 min-h-0 flex">
+          <div ref="leftRailWrapEl" class="w-full h-full flex min-w-0 min-h-0">
+            <LeftRail
+              :preview-collection="previewCollectionRef"
+              :active-selection="activeSelection"
+              :status-message="statusMessage"
+              :llm-loading="llmLoading"
+              :is-dark="isDark"
+              @token-input="editor?.replaceActiveRangeLive($event)"
+              @composition-start="fsm.setComposing(true)"
+              @composition-end="
+                fsm.setComposing(false);
+                editor?.replaceActiveRangeLive($event);
+              "
+              @cancel-llm="onCancelLlm"
+              @select-preview="onSelectNodePreview"
+              @append-preview-file="onUploadNodePreviewFile($event, 'append')"
+              @replace-preview-file="onUploadNodePreviewFile($event, 'replace')"
+              @paste-preview-event="onPasteNodePreview"
+              @remove-preview="onRemoveNodePreview"
+              @clear-all-previews="onClearAllNodePreviews"
+              @reorder-previews="onReorderNodePreviews"
+            />
+          </div>
+        </ResizablePanel>
+
+        <ResizableHandle with-handle />
+
+        <!-- 2. Main Stage -->
+        <ResizablePanel :default-size="78" :min-size="55" class="min-w-0 min-h-0 flex">
+          <main class="flex-1 w-full h-full min-w-0 flex flex-col relative bg-background">
+        <!-- Stage Header (Drag Handle on Blank Area) -->
+        <header
+          ref="stageHeaderEl"
+          class="h-12 px-4 border-b border-border flex items-center justify-between gap-2 bg-background shrink-0 cursor-move select-none"
+          @mousedown="onHeaderMouseDown"
+        >
+          <!-- Left: Undo / Redo -->
+          <div class="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              :disabled="!canUndo"
+              title="撤销 (Ctrl+Z)"
+              @click="onUndo"
+            >
+              <Undo2 />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              :disabled="!canRedo"
+              title="重做 (Ctrl+Y)"
+              @click="onRedo"
+            >
+              <Redo2 />
+            </Button>
+          </div>
+
+          <!-- Center: 3-Way Pure-Icon Translation Toggle + Refresh Translation -->
+          <div class="flex items-center gap-1.5">
+            <div class="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
+              <button
+                type="button"
+                title="关闭翻译"
+                :class="[
+                  'h-7 w-8 rounded-md inline-flex items-center justify-center transition-all cursor-pointer border-0',
+                  transMode === 'off'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'bg-transparent text-muted-foreground hover:text-foreground',
+                ]"
+                @click="setTranslationMode('off')"
+              >
+                <EyeOff class="size-3.5" />
+              </button>
+              <button
+                type="button"
+                title="交错行翻译"
+                :class="[
+                  'h-7 w-8 rounded-md inline-flex items-center justify-center transition-all cursor-pointer border-0',
+                  transMode === 'interleaved'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'bg-transparent text-muted-foreground hover:text-foreground',
+                ]"
+                @click="setTranslationMode('interleaved')"
+              >
+                <Rows3 class="size-3.5" />
+              </button>
+              <button
+                type="button"
+                title="整段对照翻译"
+                :class="[
+                  'h-7 w-8 rounded-md inline-flex items-center justify-center transition-all cursor-pointer border-0',
+                  transMode === 'split'
+                    ? 'bg-background text-foreground shadow-xs'
+                    : 'bg-transparent text-muted-foreground hover:text-foreground',
+                ]"
+                @click="setTranslationMode('split')"
+              >
+                <Columns2 class="size-3.5" />
+              </button>
+            </div>
+            <Button
+              variant="ghost"
+              size="icon"
+              title="立即刷新翻译（翻译未知词与自然语言句子）"
+              @click="onRefreshTranslation"
+            >
+              <RefreshCw />
+            </Button>
+          </div>
+
+          <!-- Right: AI Dock, Theme, Settings, Close -->
+          <div class="flex items-center gap-1">
+            <Button
+              :variant="aiDockCollapsed ? 'ghost' : 'secondary'"
+              size="icon"
+              title="显示/隐藏 AI 辅助栏"
+              @click="aiDockCollapsed = !aiDockCollapsed"
+            >
+              <Sparkles />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              :title="isDark ? '切换至日间模式' : '切换至夜间模式'"
+              @click="toggleTheme"
+            >
+              <Sun v-if="isDark" />
+              <Moon v-else />
+            </Button>
+            <Button
+              :variant="settingsOpen ? 'secondary' : 'ghost'"
+              size="icon"
+              title="插件设置"
+              @click="settingsOpen = !settingsOpen"
+            >
+              <Settings />
+            </Button>
+            <Button variant="ghost" size="icon" title="关闭编辑器" @click="onClose">
+              <X />
+            </Button>
+          </div>
+        </header>
+
+        <!-- Translation Error Banner -->
+        <div
+          v-if="translationError"
+          class="px-4 py-1.5 text-xs bg-destructive/10 border-b border-destructive/25 text-destructive shrink-0"
+        >
+          {{ translationError }}
+        </div>
+
+        <!-- Editor + Split Translation Container -->
+        <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div ref="cmHostEl" class="vpe-cm-host" :style="editorColorStyleVars" />
+
+          <!-- Floating Editing Toolbar: automatically shown above active edited span -->
+          <Teleport to="body">
+            <div
+              v-if="activeSelection && floatingToolbarPos.visible"
+              data-vpe-floating-toolbar
+              :style="{
+                left: `${floatingToolbarPos.x}px`,
+                top: `${floatingToolbarPos.y}px`,
+                transform: 'translate(-50%, -100%)',
+              }"
+              :class="[
+                'vpe-root fixed z-[10060] rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md outline-none',
+                isDark && 'dark',
+              ]"
+              @mousedown.prevent
+            >
+              <div class="flex items-center gap-0.5">
+                <SimpleTooltip text="降低权重 -0.1" :dark="isDark" side="top">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    @click="editor?.adjustWeightActive(-0.1)"
+                  >
+                    <Minus />
+                  </Button>
+                </SimpleTooltip>
+                <SimpleTooltip text="提高权重 +0.1" :dark="isDark" side="top">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    @click="editor?.adjustWeightActive(0.1)"
+                  >
+                    <Plus />
+                  </Button>
+                </SimpleTooltip>
+
+                <div class="w-px h-4 bg-border mx-0.5" />
+
+                <SimpleTooltip text="禁用 / 启用 /* ... */" :dark="isDark" side="top">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    @click="editor?.toggleMuteActive()"
+                  >
+                    <Ban />
+                  </Button>
+                </SimpleTooltip>
+
+                <div class="w-px h-4 bg-border mx-0.5" />
+
+                <SimpleTooltip text="扩大选区 (Alt+↑)" :dark="isDark" side="top">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    @click="editor?.expandSelection()"
+                  >
+                    <Maximize2 />
+                  </Button>
+                </SimpleTooltip>
+                <SimpleTooltip text="缩小选区 (Alt+↓)" :dark="isDark" side="top">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    @click="editor?.shrinkSelection()"
+                  >
+                    <Minimize2 />
+                  </Button>
+                </SimpleTooltip>
+              </div>
+            </div>
+          </Teleport>
+
+          <!-- shadcn-vue Autocomplete Dropdown with Match Highlighting -->
+          <PromptAutocomplete
+            :state="autocompleteState"
+            :is-dark="isDark"
+            :replace-underscore="config.replace_underscore_with_space"
+            @select="editor?.applyAutocompleteItem($event)"
+            @hover="editor?.setAutocompleteActiveIndex($event)"
+          />
+        </div>
+
+        <!-- 3. Bottom AI Command Dock -->
+        <div ref="dockContainerEl">
+          <AiCommandDock
+            ref="aiDockRef"
+            v-model:collapsed="aiDockCollapsed"
+            v-model:instruction="instruction"
+            v-model:use-node-preview="useNodePreview"
+            :active-preset="activePreset"
+            :active-custom-preset="activeCustomPreset"
+            :custom-presets="config.llm.custom_presets ?? []"
+            :temp-image-uri="tempImageUri"
+            :active-diff="activeDiff"
+            :llm-loading="llmLoading"
+            @select-mode="onSelectMode"
+            @load-custom-preset="onLoadCustomPreset"
+            @clear-custom-preset="onClearCustomPreset"
+            @open-preset-settings="
+              settingsTab = 'presets';
+              settingsOpen = true;
+            "
+            @attach-vision-file="onAttachVisionFile"
+            @clear-vision-image="onClearVisionImage"
+            @run-llm="onRunLlm"
+            @cancel-llm="onCancelLlm"
+            @apply-diff="onApplyDiff"
+            @discard-diff="onDiscardDiff"
+          />
+        </div>
+
+        <!-- 4. Slide-over Settings Drawer -->
+        <SettingsDrawer
+          v-model:open="settingsOpen"
+          v-model:active-tab="settingsTab"
+          :config="config"
+          :api="api"
+          :dict-count="dictKeysRef.size"
+          :is-dark="isDark"
+          @preview-appearance="onPreviewAppearance"
+          @config-updated="onConfigUpdated"
+          @dict-synced="onDictSynced"
+          @status="statusMessage = $event"
+        />
+          </main>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+
+      <!-- Bottom-Right Resize Handle -->
+      <div
+        ref="resizeHandleEl"
+        class="absolute right-0.5 bottom-0.5 w-4 h-4 z-40 cursor-nwse-resize text-muted-foreground hover:text-foreground flex items-center justify-center opacity-70 hover:opacity-100"
+        title="拖动调整窗口大小"
+        @mousedown="onResizeMouseDown"
+      >
+        <svg viewBox="0 0 12 12" class="size-3 stroke-current fill-none" stroke-width="1.5" stroke-linecap="round">
+          <path d="M11 3L3 11M11 7L7 11" />
+        </svg>
+      </div>
+    </div>
+
+    <ConfirmDialog
+      v-model:open="splitSentencesConfirmOpen"
+      title="是否将自然语言部分格式化为每句话独占一行？"
+      description="仅拆分自然语言段落中的独立句子，保留原有 Tags 结构（支持 Ctrl+Z 撤销）。"
+      confirm-text="是"
+      cancel-text="否"
+      :is-dark="isDark"
+      @confirm="onConfirmSplitSentencesPerLine"
+      @cancel="onCancelSplitSentencesPerLine"
+    />
+  </div>
+</template>

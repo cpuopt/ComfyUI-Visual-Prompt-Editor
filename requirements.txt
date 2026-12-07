@@ -1,0 +1,3 @@
+# Minimal runtime dependencies (already bundled in standard ComfyUI environments)
+aiohttp>=3.9.0
+Pillow>=10.0.0

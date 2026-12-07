@@ -1,0 +1,799 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import {
+  Image as ImageIcon,
+  ZoomIn,
+  Upload,
+  Plus,
+  ExternalLink,
+  X,
+  Copy,
+  ClipboardPaste,
+  Trash2,
+  ChevronLeft,
+  ChevronRight,
+  Star,
+  Link as LinkIcon,
+} from "@lucide/vue";
+import { MAX_PREVIEW_IMAGES, type VpePreviewItem } from "@/types";
+import { resolvePreviewFullSrc, resolvePreviewThumbSrc } from "@/utils/previewHelper";
+import Button from "@/components/ui/button/Button.vue";
+import ContextMenu from "@/components/ui/context-menu/ContextMenu.vue";
+import ContextMenuTrigger from "@/components/ui/context-menu/ContextMenuTrigger.vue";
+import ContextMenuContent from "@/components/ui/context-menu/ContextMenuContent.vue";
+import ContextMenuItem from "@/components/ui/context-menu/ContextMenuItem.vue";
+import ImageLightbox from "@/components/common/ImageLightbox.vue";
+import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+
+const props = defineProps<{
+  selfText: string;
+  separator: string;
+  previews: VpePreviewItem[];
+  activeIndex: number;
+  previewStatus: string;
+  urlLoading?: boolean;
+}>();
+
+const emit = defineEmits<{
+  (e: "update:selfText", value: string): void;
+  (e: "update:separator", value: string): void;
+  (e: "select-preview", index: number): void;
+  (e: "url-append", value: string): void;
+  (e: "url-replace", value: string): void;
+  (e: "paste-event", event: ClipboardEvent): void;
+  (e: "append-file", file: Blob): void;
+  (e: "replace-file", file: Blob): void;
+  (e: "remove-preview", index: number): void;
+  (e: "clear-all-previews"): void;
+  (e: "set-cover-preview", index: number): void;
+  (e: "heights-change", totalMinHeight: number): void;
+  (e: "open-editor"): void;
+}>();
+
+const localUrl = ref("");
+const urlInputEl = ref<HTMLInputElement | null>(null);
+const mainAreaEl = ref<HTMLDivElement | null>(null);
+const isPreviewFocused = ref(false);
+const lightboxOpen = ref(false);
+const clearConfirmOpen = ref(false);
+const fileInputEl = ref<HTMLInputElement | null>(null);
+const filePickMode = ref<"append" | "replace">("append");
+const previewBoxEl = ref<HTMLDivElement | null>(null);
+const previewImgEl = ref<HTMLImageElement | null>(null);
+const promptHeight = ref(110);
+const previewHeight = ref<number | null>(null);
+const areaWidth = ref(0);
+const areaHeight = ref(0);
+const imageAspect = ref(1);
+const isHorizontal = ref(false);
+let areaResizeObserver: ResizeObserver | null = null;
+
+const safeActiveIndex = computed(() =>
+  props.previews.length > 0
+    ? Math.max(0, Math.min(props.activeIndex, props.previews.length - 1))
+    : 0
+);
+const activeItem = computed(() => props.previews[safeActiveIndex.value] ?? null);
+const previewSrc = computed(() => resolvePreviewFullSrc(activeItem.value));
+const previewThumbSrc = computed(() => resolvePreviewThumbSrc(activeItem.value, 384));
+const hasMultiple = computed(() => props.previews.length > 1);
+const canAppendMore = computed(() => props.previews.length < MAX_PREVIEW_IMAGES);
+
+function evaluateLayoutOrientation() {
+  const w = areaWidth.value;
+  const h = Math.max(120, areaHeight.value);
+  if (w <= 0) return;
+  const clampedAspect = Math.max(0.45, Math.min(2.2, imageAspect.value));
+  const ratioThreshold = Math.max(1.25, Math.min(2.15, 0.95 + clampedAspect * 0.65));
+  const idealImgW = Math.max(116, Math.min(Math.round(h * clampedAspect), Math.round(w * 0.46)));
+  const minHorizontalW = Math.max(360, 190 + 8 + idealImgW);
+  const enterThresholdW = Math.max(minHorizontalW, Math.round(h * ratioThreshold));
+  const exitThresholdW = enterThresholdW - 24;
+
+  if (!isHorizontal.value && w >= enterThresholdW) {
+    isHorizontal.value = true;
+  } else if (isHorizontal.value && w < exitThresholdW) {
+    isHorizontal.value = false;
+  }
+}
+
+const horizontalPreviewWidth = computed(() => {
+  const clampedAspect = Math.max(0.45, Math.min(2.2, imageAspect.value));
+  const h = Math.max(120, areaHeight.value);
+  const w = Math.max(360, areaWidth.value);
+  const maxImgW = Math.max(116, Math.min(Math.round(w * 0.48), w - 198));
+  return Math.max(116, Math.min(Math.round(h * clampedAspect), maxImgW));
+});
+
+function onThumbLoad(e: Event) {
+  const img = e.target as HTMLImageElement | null;
+  if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+    imageAspect.value = img.naturalWidth / img.naturalHeight;
+    evaluateLayoutOrientation();
+  }
+}
+
+watch(
+  () => previewSrc.value,
+  (src) => {
+    if (!src) {
+      imageAspect.value = 1;
+      evaluateLayoutOrientation();
+    }
+  }
+);
+
+const hasClipboardContent = ref(true);
+const toastText = ref("");
+let toastTimer: number | null = null;
+
+function emitNeededHeight() {
+  const imgH = previewHeight.value ?? 120;
+  const stripExtra = hasMultiple.value ? 38 : 0;
+  emit("heights-change", promptHeight.value + imgH + stripExtra + 126);
+}
+
+watch(hasMultiple, () => {
+  emitNeededHeight();
+});
+
+function startResizePrompt(e: MouseEvent) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const startY = e.clientY;
+  const startH = promptHeight.value;
+  const onMove = (ev: MouseEvent) => {
+    promptHeight.value = Math.max(64, Math.min(520, Math.round(startH + (ev.clientY - startY))));
+    emitNeededHeight();
+  };
+  const onUp = () => {
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+  };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+}
+
+function startResizePreview(e: MouseEvent) {
+  if (e.button !== 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const startY = e.clientY;
+  const currentRectH = previewBoxEl.value?.getBoundingClientRect().height ?? 140;
+  const startH = previewHeight.value ?? Math.round(currentRectH);
+  const onMove = (ev: MouseEvent) => {
+    previewHeight.value = Math.max(88, Math.min(640, Math.round(startH + (ev.clientY - startY))));
+    emitNeededHeight();
+  };
+  const onUp = () => {
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+  };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+}
+
+function showToast(msg: string) {
+  toastText.value = msg;
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toastText.value = "";
+    toastTimer = null;
+  }, 2000);
+}
+
+async function probeClipboardOnMenuOpen(open: boolean) {
+  if (!open) return;
+  try {
+    if (navigator.permissions && navigator.clipboard) {
+      const status = await navigator.permissions.query({
+        name: "clipboard-read" as PermissionName,
+      });
+      if (status.state === "granted") {
+        let found = false;
+        if (typeof navigator.clipboard.read === "function") {
+          const items = await navigator.clipboard.read();
+          found = items.some((it) =>
+            it.types.some((t) => t.startsWith("image/") || t === "text/plain" || t === "text/html")
+          );
+        }
+        if (!found && typeof navigator.clipboard.readText === "function") {
+          const txt = (await navigator.clipboard.readText()).trim();
+          found = txt.length > 0;
+        }
+        hasClipboardContent.value = found;
+        return;
+      }
+      if (status.state === "denied") {
+        hasClipboardContent.value = false;
+        return;
+      }
+    }
+  } catch {
+    // Fallback: keep enabled so click gesture can request permission
+  }
+  hasClipboardContent.value = Boolean(navigator.clipboard);
+}
+
+function buildPreviewPngBlob(): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    if (previewSrc.value) {
+      fetch(previewSrc.value)
+        .then((resp) => resp.blob())
+        .then(async (blob) => {
+          if (blob.type === "image/png") return blob;
+          const bitmap = await createImageBitmap(blob);
+          const canvas = document.createElement("canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) throw new Error("Canvas unavailable");
+          ctx.drawImage(bitmap, 0, 0);
+          bitmap.close();
+          return await new Promise<Blob>((res, rej) => {
+            canvas.toBlob((b) => (b ? res(b) : rej(new Error("PNG encode failed"))), "image/png");
+          });
+        })
+        .then(resolve)
+        .catch(() => {
+          const imgEl = previewImgEl.value;
+          if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+            const canvas = document.createElement("canvas");
+            canvas.width = imgEl.naturalWidth;
+            canvas.height = imgEl.naturalHeight;
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.drawImage(imgEl, 0, 0);
+              canvas.toBlob((b) => {
+                if (b) resolve(b);
+                else reject(new Error("PNG encode failed"));
+              }, "image/png");
+              return;
+            }
+          }
+          reject(new Error("Failed to read preview image"));
+        });
+      return;
+    }
+    reject(new Error("No preview image"));
+  });
+}
+
+function onCopyImage() {
+  if (!previewSrc.value) return;
+  if (
+    navigator.clipboard &&
+    typeof navigator.clipboard.write === "function" &&
+    typeof ClipboardItem !== "undefined"
+  ) {
+    const pngPromise = buildPreviewPngBlob();
+    navigator.clipboard
+      .write([new ClipboardItem({ "image/png": pngPromise })])
+      .then(() => showToast("已复制图片"))
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(`复制失败：${msg.slice(0, 36)}`);
+      });
+    return;
+  }
+  showToast("当前非安全上下文，浏览器禁止写入剪贴板图片");
+}
+
+function onCopySourceUrl() {
+  const url = activeItem.value?.source_url?.trim();
+  if (!url) return;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    navigator.clipboard
+      .writeText(url)
+      .then(() => showToast("已复制图片链接"))
+      .catch(() => showToast("复制链接失败"));
+  }
+}
+
+async function readClipboardAndEmit(mode: "append" | "replace") {
+  if (mode === "append" && !canAppendMore.value) {
+    showToast(`最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`);
+    return;
+  }
+  if (!navigator.clipboard) {
+    showToast("当前环境不支持读取剪贴板");
+    return;
+  }
+  try {
+    if (typeof navigator.clipboard.read === "function") {
+      const items = await navigator.clipboard.read();
+      for (const item of items) {
+        const imgType = item.types.find((t) => t.startsWith("image/"));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          if (mode === "replace") emit("replace-file", blob);
+          else emit("append-file", blob);
+          return;
+        }
+        if (item.types.includes("text/html")) {
+          const htmlBlob = await item.getType("text/html");
+          const html = await htmlBlob.text();
+          const match = html.match(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/i);
+          if (match && match[1]) {
+            if (mode === "replace") emit("url-replace", match[1]);
+            else emit("url-append", match[1]);
+            return;
+          }
+        }
+      }
+    }
+    if (typeof navigator.clipboard.readText === "function") {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (/^https?:\/\//i.test(text)) {
+        if (mode === "replace") emit("url-replace", text);
+        else emit("url-append", text);
+        return;
+      }
+    }
+    showToast("剪贴板中没有图片或图片链接");
+  } catch {
+    showToast("无法读取剪贴板，请直接 Ctrl+V");
+  }
+}
+
+defineExpose({
+  clearLocalUrl() {
+    localUrl.value = "";
+  },
+  showToast,
+});
+
+function onFetchUrl() {
+  const trimmed = localUrl.value.trim();
+  if (!trimmed || props.urlLoading) return;
+  if (!canAppendMore.value) {
+    showToast(`最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`);
+    return;
+  }
+  emit("url-append", trimmed);
+}
+
+function onUrlKeydown(e: KeyboardEvent) {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    onFetchUrl();
+  }
+}
+
+function onPreviewClick(e: MouseEvent) {
+  const target = e.target as HTMLElement | null;
+  if (target && target.closest("button, input")) {
+    return;
+  }
+  const el = (e.currentTarget as HTMLElement | null) ?? previewBoxEl.value;
+  el?.focus();
+}
+
+function triggerFilePick(mode: "append" | "replace") {
+  if (mode === "append" && !canAppendMore.value) {
+    showToast(`最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`);
+    return;
+  }
+  filePickMode.value = mode;
+  fileInputEl.value?.click();
+}
+
+function onFileChange() {
+  const f = fileInputEl.value?.files?.[0];
+  if (f) {
+    if (filePickMode.value === "replace" && props.previews.length > 0) {
+      emit("replace-file", f);
+    } else {
+      emit("append-file", f);
+    }
+  }
+  if (fileInputEl.value) {
+    fileInputEl.value.value = "";
+  }
+}
+
+function stepPreview(delta: number) {
+  if (props.previews.length <= 1) return;
+  const next = (safeActiveIndex.value + delta + props.previews.length) % props.previews.length;
+  emit("select-preview", next);
+}
+
+function onPreviewWheel(e: WheelEvent) {
+  if (props.previews.length <= 1) return;
+  e.preventDefault();
+  e.stopPropagation();
+  stepPreview(e.deltaY > 0 ? 1 : -1);
+}
+
+onMounted(() => {
+  if (typeof ResizeObserver !== "undefined" && mainAreaEl.value) {
+    areaResizeObserver = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      areaWidth.value = Math.round(rect.width);
+      areaHeight.value = Math.round(rect.height);
+      evaluateLayoutOrientation();
+    });
+    areaResizeObserver.observe(mainAreaEl.value);
+  }
+});
+
+onBeforeUnmount(() => {
+  areaResizeObserver?.disconnect();
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+});
+</script>
+
+<template>
+  <div
+    class="vpe-root dark w-full h-full min-h-0 flex flex-col gap-1.5 py-0.5 text-foreground select-none"
+    @mousedown.stop
+  >
+    <!-- 1 & 2. Adaptive Main Area: Prompt Textarea + Image Preview -->
+    <div
+      ref="mainAreaEl"
+      :class="[
+        'flex-1 min-h-0 flex',
+        isHorizontal ? 'flex-row gap-2 items-stretch' : 'flex-col gap-1.5',
+      ]"
+    >
+      <!-- Prompt Textarea -->
+      <div
+        :class="[
+          'flex flex-col min-w-0',
+          isHorizontal ? 'flex-1 h-full min-h-0' : 'shrink-0',
+        ]"
+      >
+        <textarea
+          :value="selfText"
+          spellcheck="false"
+          placeholder="输入提示词，或点击下方 Open Editor 打开完整编辑器..."
+          :style="{
+            height: isHorizontal ? '100%' : `${promptHeight}px`,
+            lineHeight: 'normal',
+            fontSize: 'var(--comfy-textarea-font-size, 12px)',
+            backgroundColor: 'var(--comfy-input-bg, var(--background))',
+          }"
+          :class="[
+            'w-full rounded-md border border-input px-2.5 py-1.5 font-mono text-foreground placeholder:text-muted-foreground shadow-xs outline-none resize-none overflow-y-auto focus-visible:ring-1 focus-visible:ring-ring select-text',
+            isHorizontal ? 'flex-1 min-h-0' : 'shrink-0',
+          ]"
+          @input="emit('update:selfText', ($event.target as HTMLTextAreaElement).value)"
+          @wheel.stop
+        />
+        <div
+          v-if="!isHorizontal"
+          class="h-2.5 -mt-0.5 flex items-center justify-center cursor-ns-resize group/handle shrink-0"
+          title="拖动调整提示词输入框高度"
+          @mousedown="startResizePrompt"
+        >
+          <div class="w-8 h-1 rounded-full bg-border group-hover/handle:bg-ring transition-colors" />
+        </div>
+      </div>
+
+      <!-- Multi-Image Preview Area -->
+      <div
+        :style="isHorizontal ? { width: `${horizontalPreviewWidth}px` } : undefined"
+        :class="[
+          'flex flex-col min-h-0 gap-1',
+          isHorizontal ? 'shrink-0 h-full' : previewHeight === null ? 'flex-1' : 'shrink-0',
+        ]"
+      >
+        <ContextMenu @update:open="probeClipboardOnMenuOpen">
+          <ContextMenuTrigger as-child>
+            <div
+              ref="previewBoxEl"
+              tabindex="0"
+              :style="!isHorizontal && previewHeight !== null ? { height: `${previewHeight}px` } : undefined"
+              :title="previewSrc ? '左键选中后可 Ctrl+V 粘贴追加图片，右键更多操作' : '左键选中后按 Ctrl+V 粘贴图片，或右键粘贴'"
+              :class="[
+                'group relative w-full rounded-lg border border-dashed border-border bg-muted/40 flex items-center justify-center overflow-hidden p-1 cursor-pointer outline-none transition-all hover:border-ring',
+                isPreviewFocused && 'border-solid border-[var(--vpe-highlight)] ring-2 ring-inset ring-[var(--vpe-highlight)] bg-[var(--vpe-highlight-soft)]',
+                isHorizontal ? 'flex-1 min-h-0' : previewHeight === null ? 'flex-1 min-h-[108px]' : 'shrink-0',
+              ]"
+              @click="onPreviewClick"
+              @focus="isPreviewFocused = true"
+              @blur="isPreviewFocused = false"
+              @paste="emit('paste-event', $event)"
+              @wheel="onPreviewWheel"
+            >
+              <template v-if="previewSrc">
+                <img
+                  ref="previewImgEl"
+                  :src="previewThumbSrc || previewSrc"
+                  alt="Preview"
+                  decoding="async"
+                  loading="lazy"
+                  class="w-full h-full max-w-full max-h-full object-contain block rounded-sm"
+                  @load="onThumbLoad"
+                />
+
+                <!-- Multi-image Index Badge -->
+                <div
+                  v-if="hasMultiple"
+                  class="absolute top-1.5 left-1.5 rounded bg-black/65 text-white px-1.5 py-0.5 text-[10px] leading-none font-mono border border-white/15 pointer-events-none"
+                >
+                  {{ safeActiveIndex + 1 }} / {{ previews.length }}
+                </div>
+
+                <!-- Prev / Next Hover Arrows -->
+                <button
+                  v-if="hasMultiple"
+                  type="button"
+                  class="absolute left-1 top-1/2 -translate-y-1/2 size-6 rounded-full bg-background/80 hover:bg-background text-foreground border border-border shadow-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                  title="上一张"
+                  @click.stop="stepPreview(-1)"
+                >
+                  <ChevronLeft class="size-3.5" />
+                </button>
+                <button
+                  v-if="hasMultiple"
+                  type="button"
+                  class="absolute right-1 top-1/2 -translate-y-1/2 size-6 rounded-full bg-background/80 hover:bg-background text-foreground border border-border shadow-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                  title="下一张"
+                  @click.stop="stepPreview(1)"
+                >
+                  <ChevronRight class="size-3.5" />
+                </button>
+
+                <!-- Hover Actions Overlay -->
+                <div
+                  class="absolute top-1.5 right-1.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
+                >
+                  <Button
+                    variant="secondary"
+                    size="icon-sm"
+                    class="bg-background/85 backdrop-blur-xs border border-border shadow-xs"
+                    title="查看大图预览"
+                    @click.stop="lightboxOpen = true"
+                  >
+                    <ZoomIn />
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="icon-sm"
+                    class="bg-background/85 backdrop-blur-xs border border-border shadow-xs"
+                    title="替换当前图片"
+                    @click.stop="triggerFilePick('replace')"
+                  >
+                    <Upload />
+                  </Button>
+                  <Button
+                    v-if="canAppendMore"
+                    variant="secondary"
+                    size="icon-sm"
+                    class="bg-background/85 backdrop-blur-xs border border-border shadow-xs"
+                    title="追加一张参考图"
+                    @click.stop="triggerFilePick('append')"
+                  >
+                    <Plus />
+                  </Button>
+                </div>
+              </template>
+
+              <div
+                v-else
+                class="flex flex-col items-center justify-center gap-1.5 text-center px-3 py-2 text-muted-foreground"
+              >
+                <ImageIcon class="size-5 opacity-60" />
+                <span class="text-[11.5px] leading-snug">
+                  {{ previewStatus || "点击后 Ctrl+V 粘贴图片，或输入下方链接" }}
+                </span>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  class="mt-0.5"
+                  @click.stop="triggerFilePick('append')"
+                >
+                  <Upload />
+                  <span>选择图片</span>
+                </Button>
+              </div>
+
+              <div
+                v-if="toastText"
+                class="absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-md bg-popover/95 border border-border px-2 py-0.5 text-[11px] text-popover-foreground shadow-sm pointer-events-none whitespace-nowrap"
+              >
+                {{ toastText }}
+              </div>
+              <div
+                v-else-if="isPreviewFocused"
+                class="absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-md bg-popover/95 border border-primary/40 px-2 py-0.5 text-[11px] text-popover-foreground shadow-sm pointer-events-none whitespace-nowrap"
+              >
+                Ctrl+V 粘贴图片到此处
+              </div>
+
+              <input
+                ref="fileInputEl"
+                type="file"
+                accept="image/*"
+                class="hidden"
+                @click.stop
+                @change="onFileChange"
+              />
+            </div>
+          </ContextMenuTrigger>
+
+          <ContextMenuContent :dark="true" class="min-w-[156px]">
+            <ContextMenuItem :disabled="!previewSrc" @select="onCopyImage">
+              <Copy />
+              <span>复制当前图片</span>
+            </ContextMenuItem>
+            <ContextMenuItem
+              v-if="activeItem?.source_url"
+              @select="onCopySourceUrl"
+            >
+              <LinkIcon />
+              <span>复制图片链接</span>
+            </ContextMenuItem>
+            <ContextMenuItem
+              v-if="hasClipboardContent && canAppendMore"
+              @select="readClipboardAndEmit('append')"
+            >
+              <ClipboardPaste />
+              <span>粘贴追加新图</span>
+            </ContextMenuItem>
+            <ContextMenuItem
+              v-if="hasClipboardContent && previews.length > 0"
+              @select="readClipboardAndEmit('replace')"
+            >
+              <ClipboardPaste />
+              <span>粘贴替换当前图</span>
+            </ContextMenuItem>
+            <ContextMenuItem
+              v-if="hasMultiple && safeActiveIndex > 0"
+              @select="emit('set-cover-preview', safeActiveIndex)"
+            >
+              <Star />
+              <span>设为第一张</span>
+            </ContextMenuItem>
+            <div class="h-px bg-border my-1" />
+            <ContextMenuItem
+              destructive
+              :disabled="previews.length === 0"
+              @select="emit('remove-preview', safeActiveIndex)"
+            >
+              <Trash2 />
+              <span>{{ hasMultiple ? "删除当前图" : "清除" }}</span>
+            </ContextMenuItem>
+            <ContextMenuItem
+              v-if="hasMultiple"
+              destructive
+              @select="clearConfirmOpen = true"
+            >
+              <Trash2 />
+              <span>清空全部 ({{ previews.length }})</span>
+            </ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+
+        <!-- Compact Filmstrip (only shown when 2+ images exist) -->
+        <div
+          v-if="hasMultiple"
+          class="flex items-center gap-1 overflow-x-auto py-0.5 shrink-0"
+          @wheel.stop
+        >
+          <div
+            v-for="(item, idx) in previews"
+            :key="item.id"
+            :class="[
+              'group/thumb relative size-8 rounded overflow-hidden shrink-0 border transition-all cursor-pointer bg-muted/60',
+              idx === safeActiveIndex
+                ? 'border-[var(--vpe-highlight)] ring-1 ring-[var(--vpe-highlight)]'
+                : 'border-border opacity-75 hover:opacity-100',
+            ]"
+            :title="`参考图 ${idx + 1}`"
+            @click.stop="emit('select-preview', idx)"
+          >
+            <img
+              :src="resolvePreviewThumbSrc(item, 96)"
+              alt="Thumb"
+              decoding="async"
+              loading="lazy"
+              class="w-full h-full object-cover block"
+            />
+            <button
+              type="button"
+              class="absolute top-0 right-0 size-3.5 bg-black/75 text-white flex items-center justify-center opacity-0 group-hover/thumb:opacity-100 transition-opacity cursor-pointer border-0 p-0"
+              title="删除此图"
+              @click.stop="emit('remove-preview', idx)"
+            >
+              <X class="size-2.5" />
+            </button>
+          </div>
+          <button
+            v-if="canAppendMore"
+            type="button"
+            class="size-8 rounded border border-dashed border-border hover:border-ring text-muted-foreground hover:text-foreground flex items-center justify-center shrink-0 transition-colors cursor-pointer bg-muted/30"
+            title="追加一张参考图"
+            @click.stop="triggerFilePick('append')"
+          >
+            <Plus class="size-3.5" />
+          </button>
+        </div>
+
+        <div
+          v-if="!isHorizontal"
+          class="h-2.5 -mt-0.5 flex items-center justify-center cursor-ns-resize group/handle shrink-0"
+          title="拖动调整图片预览区域高度"
+          @mousedown="startResizePreview"
+        >
+          <div class="w-8 h-1 rounded-full bg-border group-hover/handle:bg-ring transition-colors" />
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. Add Image by URL Input (Append-only, not bound to active image) -->
+    <div class="flex items-center gap-1.5 shrink-0">
+      <input
+        ref="urlInputEl"
+        v-model="localUrl"
+        type="text"
+        :disabled="urlLoading || !canAppendMore"
+        :placeholder="canAppendMore ? '输入图片链接追加参考图...' : `已达上限 (${MAX_PREVIEW_IMAGES} 张)`"
+        style="background-color: var(--comfy-input-bg, var(--background));"
+        :class="[
+          'flex-1 min-w-0 h-7 rounded-md border border-input px-2.5 text-xs text-foreground placeholder:text-muted-foreground shadow-xs outline-none focus-visible:ring-1 focus-visible:ring-ring select-text',
+          (urlLoading || !canAppendMore) && 'opacity-70 cursor-not-allowed',
+        ]"
+        @keydown="onUrlKeydown"
+      />
+      <Button
+        variant="secondary"
+        size="sm"
+        class="h-7 px-2.5 text-xs shrink-0"
+        :disabled="!localUrl.trim() || urlLoading || !canAppendMore"
+        title="从链接获取并追加一张参考图"
+        @click="onFetchUrl"
+      >
+        {{ urlLoading ? "获取中..." : "获取" }}
+      </Button>
+    </div>
+
+    <!-- 4. Separator Input Row -->
+    <div class="flex items-center gap-2 shrink-0">
+      <span class="text-[11px] font-medium text-muted-foreground shrink-0">分隔符</span>
+      <input
+        type="text"
+        :value="separator"
+        placeholder=", "
+        style="background-color: var(--comfy-input-bg, var(--background));"
+        class="flex-1 min-w-0 h-7 rounded-md border border-input px-2 text-xs font-mono text-foreground placeholder:text-muted-foreground shadow-xs outline-none focus-visible:ring-1 focus-visible:ring-ring select-text"
+        @input="emit('update:separator', ($event.target as HTMLInputElement).value)"
+      />
+    </div>
+
+    <!-- 5. Open Editor Button -->
+    <Button
+      variant="default"
+      size="sm"
+      class="w-full shrink-0"
+      @click="emit('open-editor')"
+    >
+      <ExternalLink />
+      <span>Open Editor</span>
+    </Button>
+
+    <!-- Full-Screen Multi-Image Gallery Lightbox -->
+    <ImageLightbox
+      v-model:open="lightboxOpen"
+      :items="previews"
+      :initial-index="safeActiveIndex"
+      :is-dark="true"
+      @select-index="emit('select-preview', $event)"
+    />
+
+    <!-- Confirm Clear All Dialog -->
+    <ConfirmDialog
+      v-model:open="clearConfirmOpen"
+      title="清空节点参考图？"
+      :description="`确定要移除当前节点的全部 ${previews.length} 张参考图吗？此操作不可撤销。`"
+      confirm-text="确认清空"
+      cancel-text="取消"
+      :destructive="true"
+      :is-dark="true"
+      @confirm="emit('clear-all-previews')"
+    />
+  </div>
+</template>

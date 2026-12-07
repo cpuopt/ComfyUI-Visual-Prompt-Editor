@@ -1,0 +1,31 @@
+[project]
+name = "ComfyUI-Visual-Prompt-Editor"
+description = "ComfyUI node plugin providing visual preview image, plain-text CodeMirror 6 unified tag/sentence editor, incremental hybrid translation, and multimodal LLM copilot."
+version = "0.1.0"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = [
+    "aiohttp>=3.9.0",
+    "Pillow>=10.0.0",
+]
+
+[project.urls]
+Repository = "https://github.com/cpuopt/ComfyUI-Visual-Prompt-Editor"
+
+[tool.comfy]
+PublisherId = "cpuopt"
+DisplayName = "ComfyUI Visual Prompt Editor"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W", "B", "UP"]
+ignore = ["E501"]

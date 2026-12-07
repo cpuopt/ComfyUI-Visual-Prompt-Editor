@@ -1,0 +1,127 @@
+"""ComfyUI node definition and prompt concatenation logic."""
+
+from __future__ import annotations
+
+import re
+
+_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_MULTI_COMMA_RE = re.compile(r"(?:[ \t]*[,，][ \t]*){2,}")
+_LEADING_COMMA_RE = re.compile(r"^[ \t]*[,，]+[ \t]*")
+_TRAILING_COMMA_RE = re.compile(r"[ \t]*[,，]+[ \t]*$")
+_INLINE_SPACES_RE = re.compile(r"[ \t]{2,}")
+
+
+def strip_inline_mutes(text: str) -> str:
+    """Strip C-style /* ... */ inline mute comments and clean orphaned delimiters."""
+    if not text:
+        return ""
+
+    stripped = _BLOCK_COMMENT_RE.sub("", text)
+    cleaned_lines: list[str] = []
+
+    for raw_line in stripped.splitlines():
+        line = _MULTI_COMMA_RE.sub(", ", raw_line)
+        line = _LEADING_COMMA_RE.sub("", line)
+        line = _TRAILING_COMMA_RE.sub("", line)
+        line = _INLINE_SPACES_RE.sub(" ", line).strip()
+        if line:
+            cleaned_lines.append(line)
+
+    return "\n".join(cleaned_lines)
+
+
+def unescape_separator(separator: str) -> str:
+    """Decode controlled escape sequences (\\n, \\t, \\\\) in node separator."""
+    if not separator:
+        return ""
+
+    out: list[str] = []
+    i = 0
+    length = len(separator)
+    while i < length:
+        ch = separator[i]
+        if ch == "\\" and i + 1 < length:
+            nxt = separator[i + 1]
+            if nxt == "n":
+                out.append("\n")
+                i += 2
+                continue
+            if nxt == "t":
+                out.append("\t")
+                i += 2
+                continue
+            if nxt == "\\":
+                out.append("\\")
+                i += 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def concat_prompts(
+    input_text: str | None,
+    separator: str,
+    self_text: str,
+) -> str:
+    """Concatenate input_text + separator + stripped self_text, omitting separator if either side is empty."""
+    left = input_text if input_text is not None else ""
+    right = strip_inline_mutes(self_text or "")
+
+    left_has_content = left.strip() != ""
+    right_has_content = right.strip() != ""
+
+    if left_has_content and right_has_content:
+        return f"{left}{unescape_separator(separator)}{right}"
+    if left_has_content:
+        return left
+    if right_has_content:
+        return right
+    return ""
+
+
+class VisualPromptEditorNode:
+    """ComfyUI node with visual preview, plain-text semantic editor modal, and text concatenation."""
+
+    @classmethod
+    def INPUT_TYPES(cls) -> dict:
+        return {
+            "required": {
+                "self_text": (
+                    "STRING",
+                    {
+                        "multiline": True,
+                        "default": "",
+                        "placeholder": "Enter tags or natural language sentences...",
+                    },
+                ),
+                "separator": (
+                    "STRING",
+                    {
+                        "multiline": False,
+                        "default": ", ",
+                    },
+                ),
+            },
+            "optional": {
+                "text": (
+                    "STRING",
+                    {
+                        "forceInput": True,
+                    },
+                ),
+            },
+        }
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("text",)
+    FUNCTION = "execute"
+    CATEGORY = "Visual Prompt Editor"
+
+    def execute(
+        self,
+        self_text: str = "",
+        separator: str = ", ",
+        text: str | None = None,
+    ) -> tuple[str]:
+        return (concat_prompts(text, separator, self_text),)

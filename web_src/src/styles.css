@@ -1,0 +1,485 @@
+@import "tailwindcss/theme.css";
+@import "tailwindcss/utilities.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+/* ============================================================
+   On-node compact surface styles (ComfyUI LiteGraph / Nodes 2.0)
+   ============================================================ */
+.vpe-node-root {
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  padding: 2px 0;
+}
+
+.vpe-node-interactive {
+  pointer-events: auto;
+}
+
+.vpe-node-preview-box {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 90px;
+  border: 1px dashed rgba(255, 255, 255, 0.16);
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: rgba(14, 16, 22, 0.55);
+  color: #98a0b3;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px;
+  box-sizing: border-box;
+  transition: border-color 0.15s;
+}
+
+.vpe-node-preview-box:hover,
+.vpe-node-preview-box:focus {
+  border-color: #3b82f6;
+  outline: none;
+}
+
+.vpe-node-preview-box img {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  display: block;
+  border-radius: 4px;
+}
+
+.vpe-node-url-input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  font-size: 12px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(16, 18, 24, 0.85);
+  color: #e6e8ef;
+  outline: none;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+
+.vpe-node-url-input:focus {
+  border-color: #3b82f6;
+}
+
+/* ============================================================
+   shadcn-vue Default Neutral Theme Tokens (Scoped to .vpe-root)
+   ============================================================ */
+.vpe-root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --radius: 0.5rem;
+
+  /* Editor highlight & subtle muted translation annotations */
+  --vpe-highlight: #2563eb;
+  --vpe-highlight-soft: rgba(37, 99, 235, 0.05);
+  --vpe-selection-bg: rgba(37, 99, 235, 0.38);
+  --vpe-vscode-selection-bg: rgba(173, 214, 255, 0.65);
+  --vpe-active-line-border: rgba(0, 0, 0, 0.1);
+  --vpe-active-line-bg: rgba(0, 0, 0, 0.015);
+  --vpe-active-gutter-fg: #237893;
+  --vpe-bracket-match-bg: rgba(0, 100, 0, 0.08);
+  --vpe-bracket-match-border: rgba(136, 136, 136, 0.55);
+  --vpe-selection-match-bg: rgba(173, 214, 255, 0.34);
+  --vpe-selection-match-border: rgba(37, 99, 235, 0.32);
+  --vpe-scrollbar-thumb: rgba(100, 100, 100, 0.3);
+  --vpe-scrollbar-thumb-hover: rgba(100, 100, 100, 0.52);
+  --vpe-trans-bg: transparent;
+  --vpe-trans-text: #8b8f99;
+  --vpe-blank-line-hover: rgba(15, 23, 42, 0.035);
+
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.vpe-root.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.175 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.175 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.245 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.275 0 0);
+  --input: oklch(0.275 0 0);
+  --ring: oklch(0.556 0 0);
+
+  --vpe-highlight: #60a5fa;
+  --vpe-highlight-soft: rgba(96, 165, 250, 0.08);
+  --vpe-selection-bg: rgba(59, 130, 246, 0.5);
+  --vpe-vscode-selection-bg: rgba(38, 79, 120, 0.72);
+  --vpe-active-line-border: rgba(255, 255, 255, 0.12);
+  --vpe-active-line-bg: rgba(255, 255, 255, 0.02);
+  --vpe-active-gutter-fg: #c6c6c6;
+  --vpe-bracket-match-bg: rgba(0, 100, 0, 0.18);
+  --vpe-bracket-match-border: rgba(136, 136, 136, 0.65);
+  --vpe-selection-match-bg: rgba(58, 61, 65, 0.7);
+  --vpe-selection-match-border: rgba(150, 150, 150, 0.45);
+  --vpe-scrollbar-thumb: rgba(121, 121, 121, 0.36);
+  --vpe-scrollbar-thumb-hover: rgba(121, 121, 121, 0.62);
+  --vpe-trans-bg: transparent;
+  --vpe-trans-text: #6e7482;
+  --vpe-blank-line-hover: rgba(255, 255, 255, 0.04);
+}
+
+/* Scoped Tailwind-like base reset inside @layer base so utilities always win
+   and ComfyUI host styles outside .vpe-root remain completely untouched */
+@layer base {
+  .vpe-root {
+    color: var(--foreground);
+  }
+
+  .vpe-root,
+  .vpe-root *,
+  .vpe-root ::before,
+  .vpe-root ::after {
+    box-sizing: border-box;
+    border: 0 solid var(--border);
+  }
+
+  .vpe-root button,
+  .vpe-root input,
+  .vpe-root textarea,
+  .vpe-root select {
+    font-family: inherit;
+    color: inherit;
+    background-color: transparent;
+    margin: 0;
+  }
+
+  .vpe-root button {
+    appearance: none;
+    -webkit-appearance: none;
+  }
+}
+
+/* ============================================================
+   CodeMirror 6 Editor Integration Styles
+   ============================================================ */
+.vpe-cm-host {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  scrollbar-gutter: stable;
+  background: var(--vpe-editor-bg, var(--background));
+}
+
+.vpe-cm-host .cm-editor {
+  height: 100%;
+  color: var(--vpe-editor-fg, var(--foreground));
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 14.5px;
+  font-weight: 500;
+}
+
+.vpe-cm-host .cm-scroller {
+  position: relative;
+  padding: 18px 24px 0 8px;
+  line-height: 1.78;
+}
+
+.vpe-cm-host .cm-gutters {
+  background: transparent;
+  border-right: 1px solid var(--border);
+  color: var(--vpe-gutter-fg, var(--muted-foreground));
+  margin-right: 12px;
+  padding-right: 6px;
+  user-select: none;
+}
+
+.vpe-cm-host .cm-lineNumbers .cm-gutterElement {
+  min-width: 24px;
+  padding: 0 6px 0 4px;
+  font-size: 11.5px;
+  font-weight: 400;
+  opacity: 0.55;
+  text-align: right;
+}
+
+.vpe-cm-host .cm-content {
+  caret-color: var(--vpe-highlight);
+  padding-bottom: var(--vpe-dock-clearance, 64px);
+}
+
+.vpe-cm-host .cm-cursor,
+.vpe-cm-host .cm-cursor-primary {
+  border-left: 2px solid var(--vpe-highlight) !important;
+  box-shadow: 0 0 5px rgba(37, 99, 235, 0.5);
+}
+
+.vpe-cm-host .cm-selectionBackground,
+.vpe-cm-host .cm-focused .cm-selectionBackground,
+.vpe-cm-host ::selection {
+  background: var(--vpe-selection-bg) !important;
+}
+
+.vpe-cm-host .cm-focused {
+  outline: none;
+}
+
+/* VS Code Default-theme Active Line (subtle top & bottom hairline border, zero height shift) */
+.vpe-cm-host .cm-activeLine {
+  background-color: transparent;
+}
+
+.vpe-cm-host .cm-focused .cm-activeLine,
+.vpe-cm-host .cm-focused .vpe-cm-active-line-slice {
+  background-color: var(--vpe-active-line-bg);
+  box-shadow:
+    inset 0 1px 0 var(--vpe-active-line-border),
+    inset 0 -1px 0 var(--vpe-active-line-border);
+}
+
+/* VS Code Active Line Gutter Number Highlight */
+.vpe-cm-host .cm-lineNumbers .cm-activeLineGutter {
+  background-color: transparent;
+  color: var(--vpe-active-gutter-fg);
+  opacity: 1;
+  font-weight: 500;
+}
+
+/* VS Code Bracket Matching Highlight */
+.vpe-cm-bracket-match {
+  background-color: var(--vpe-bracket-match-bg);
+  outline: 1px solid var(--vpe-bracket-match-border);
+  outline-offset: -1px;
+  border-radius: 2px;
+}
+
+/* VS Code Selection Occurrences Highlight */
+.vpe-cm-selection-match {
+  background-color: var(--vpe-selection-match-bg);
+  outline: 1px solid var(--vpe-selection-match-border);
+  outline-offset: -1px;
+  border-radius: 2px;
+}
+
+/* VS Code Chrome Style (Scrollbar, Selection & Crisp Caret) */
+.vpe-cm-host.vpe-vscode-chrome .cm-selectionBackground,
+.vpe-cm-host.vpe-vscode-chrome .cm-focused .cm-selectionBackground,
+.vpe-cm-host.vpe-vscode-chrome ::selection {
+  background: var(--vpe-vscode-selection-bg) !important;
+}
+
+.vpe-cm-host.vpe-vscode-chrome .cm-cursor,
+.vpe-cm-host.vpe-vscode-chrome .cm-cursor-primary {
+  border-left: 2px solid var(--vpe-caret-color, var(--vpe-editor-fg, var(--foreground))) !important;
+  box-shadow: none;
+}
+
+.vpe-cm-host.vpe-vscode-chrome .cm-scroller::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.vpe-cm-host.vpe-vscode-chrome .cm-scroller::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.vpe-cm-host.vpe-vscode-chrome .cm-scroller::-webkit-scrollbar-thumb {
+  background-color: var(--vpe-scrollbar-thumb);
+  border-radius: 0;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.vpe-cm-host.vpe-vscode-chrome .cm-scroller::-webkit-scrollbar-thumb:hover {
+  background-color: var(--vpe-scrollbar-thumb-hover);
+}
+
+.vpe-cm-host.vpe-vscode-chrome .cm-scroller::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+.vpe-cm-tag-nowrap {
+  white-space: nowrap;
+}
+
+.vpe-cm-active-inline {
+  border: 1.5px dashed var(--vpe-highlight);
+  background: var(--vpe-highlight-soft);
+  border-radius: 4px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.vpe-cm-muted {
+  opacity: 0.42;
+  text-decoration: line-through;
+}
+
+/* Subtle hover feedback on blank lines & first trailing blank line */
+.vpe-cm-host .vpe-cm-blank-line,
+.vpe-cm-host .vpe-cm-trailing-blank {
+  border-radius: 4px;
+  transition: background-color 120ms ease;
+  cursor: text;
+}
+
+.vpe-cm-host .cm-editor:not(.cm-focused) .vpe-cm-blank-line:hover,
+.vpe-cm-host .cm-editor:not(.cm-focused) .vpe-cm-trailing-blank:hover {
+  background-color: var(--vpe-blank-line-hover);
+}
+
+.vpe-cm-host .vpe-cm-trailing-blank {
+  display: block;
+  width: 100%;
+  height: 1.78em;
+  margin: 0 !important;
+  padding: 0 2px;
+  box-sizing: border-box;
+}
+
+.vpe-cm-host .vpe-cm-tail-hover {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 4px;
+  background-color: var(--vpe-blank-line-hover);
+  opacity: 0;
+  transition: opacity 100ms ease;
+  z-index: 0;
+}
+
+/* Block widget wrapper MUST have zero vertical margin so CodeMirror HeightMap stays 100% exact */
+.vpe-cm-trans-wrap {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 !important;
+  padding: 0 0 8px 0;
+  box-sizing: border-box;
+}
+
+/* Horizontally aligned tag translation row (width dynamically sized to content) */
+.vpe-cm-trans-aligned {
+  position: relative;
+  display: block;
+  max-width: 100%;
+  height: 18px;
+  line-height: 18px;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden;
+  font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--vpe-trans-text);
+  box-sizing: border-box;
+}
+
+.vpe-cm-trans-tag {
+  position: absolute;
+  top: 0;
+  height: 18px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--vpe-trans-text);
+  user-select: text;
+  pointer-events: auto;
+}
+
+.vpe-cm-trans-tag.is-pending {
+  opacity: 0.55;
+  font-style: italic;
+}
+
+/* Subtle muted sentence translation line */
+.vpe-cm-trans-line {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  padding: 1px 0 2px 6px;
+  margin: 0 !important;
+  border-left: 1.5px solid var(--border);
+  background: var(--vpe-trans-bg);
+  color: var(--vpe-trans-text);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  user-select: text;
+  pointer-events: auto;
+  box-sizing: border-box;
+}
+
+.vpe-cm-trans-line.is-pending {
+  opacity: 0.65;
+  font-style: italic;
+}
+
+.vpe-cm-trans-fullblock {
+  padding-top: 14px;
+}
+
+.vpe-cm-trans-fullblock .vpe-cm-trans-line {
+  padding: 4px 0 4px 8px;
+  line-height: 1.65;
+}
