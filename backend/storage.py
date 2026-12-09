@@ -54,6 +54,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "bracket_matching": True,
         "highlight_selection_matches": True,
         "vscode_chrome_style": True,
+        "active_inline_border_style": "dashed",
+        "active_inline_height_mode": "fit_text",
+        "active_inline_padding_x": 0,
+        "editor_font_size": 14.5,
+        "editor_line_height": 1.78,
+        "gutter_font_size": 11.5,
+        "trans_tag_font_size": 11.5,
+        "trans_sentence_font_size": 12,
+        "editor_padding_top": 18,
+        "editor_padding_right": 24,
+        "editor_padding_left": 8,
+        "gutter_gap": 12,
+        "trans_bottom_gap": 8,
         "colors": {
             "light": {
                 "editor_bg": "",
@@ -64,6 +77,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 "active_line_border": "",
                 "selection_bg": "",
                 "accent_color": "",
+                "active_inline_border": "",
+                "active_inline_bg": "",
             },
             "dark": {
                 "editor_bg": "",
@@ -74,6 +89,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 "active_line_border": "",
                 "selection_bg": "",
                 "accent_color": "",
+                "active_inline_border": "",
+                "active_inline_bg": "",
             },
         },
     },
@@ -91,6 +108,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "timeout_seconds": 60,
         "system_prompts": dict(DEFAULT_LLM_SYSTEM_PROMPTS),
         "custom_presets": [],
+    },
+    "favorites": {
+        "recent_used_count": 1,
+        "recent_added_count": 1,
     },
 }
 
@@ -122,6 +143,7 @@ def resolve_user_data_dir() -> Path:
 
     base.mkdir(parents=True, exist_ok=True)
     (base / "assets").mkdir(parents=True, exist_ok=True)
+    (base / "favorites_images").mkdir(parents=True, exist_ok=True)
     return base
 
 

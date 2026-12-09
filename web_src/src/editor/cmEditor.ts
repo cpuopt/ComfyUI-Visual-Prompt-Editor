@@ -34,10 +34,16 @@ import {
   DEFAULT_EDITOR_APPEARANCE,
   DictSearchItem,
   EditorAppearanceConfig,
+  FavoriteItem,
+  FavoritesConfig,
   PromptCst,
   PromptSpan,
   TextRange,
 } from "../types";
+import {
+  RankedFavoriteItem,
+  rankFavoritesForAutocomplete,
+} from "../utils/favoritesSort";
 import { EditStateMachine } from "./stateMachine";
 
 export interface AlignedTagItem {
@@ -509,10 +515,12 @@ export interface ActiveSelectionInfo {
 
 export interface AutocompleteState {
   open: boolean;
+  mode: "dict" | "favorites";
   query: string;
   from: number;
   to: number;
   items: DictSearchItem[];
+  favoriteItems: RankedFavoriteItem[];
   activeIndex: number;
   anchorLeft: number;
   anchorTop: number;
@@ -753,6 +761,9 @@ export interface CmEditorOptions {
   appearance?: Partial<EditorAppearanceConfig>;
   getReplaceUnderscore: () => boolean;
   getAutoSpaceAfterComma?: () => boolean;
+  getFavorites?: () => FavoriteItem[];
+  getFavoritesConfig?: () => FavoritesConfig | undefined;
+  onFavoriteUsed?: (item: FavoriteItem) => void;
   isInternalToolbarElement: (el: EventTarget | null) => boolean;
   onCstChange?: (cst: PromptCst) => void;
   onActiveSelectionChange?: (info: ActiveSelectionInfo | null) => void;
@@ -780,10 +791,12 @@ export class VisualPromptCmEditor {
   private tempNewlineRestoreSpace = false;
   private acState: AutocompleteState = {
     open: false,
+    mode: "dict",
     query: "",
     from: 0,
     to: 0,
     items: [],
+    favoriteItems: [],
     activeIndex: 0,
     anchorLeft: 0,
     anchorTop: 0,
@@ -811,27 +824,34 @@ export class VisualPromptCmEditor {
       {
         key: "ArrowDown",
         run: () => {
-          if (!this.acState.open || this.acState.items.length === 0) return false;
-          this.setAutocompleteActiveIndex(
-            (this.acState.activeIndex + 1) % this.acState.items.length
-          );
+          const count = this.getAutocompleteItemCount();
+          if (!this.acState.open || count === 0) return false;
+          this.setAutocompleteActiveIndex((this.acState.activeIndex + 1) % count);
           return true;
         },
       },
       {
         key: "ArrowUp",
         run: () => {
-          if (!this.acState.open || this.acState.items.length === 0) return false;
-          this.setAutocompleteActiveIndex(
-            (this.acState.activeIndex - 1 + this.acState.items.length) % this.acState.items.length
-          );
+          const count = this.getAutocompleteItemCount();
+          if (!this.acState.open || count === 0) return false;
+          this.setAutocompleteActiveIndex((this.acState.activeIndex - 1 + count) % count);
           return true;
         },
       },
       {
         key: "Tab",
         run: () => {
-          if (!this.acState.open || this.acState.items.length === 0) return false;
+          const count = this.getAutocompleteItemCount();
+          if (!this.acState.open || count === 0) return false;
+          if (this.acState.mode === "favorites") {
+            const chosen = this.acState.favoriteItems[this.acState.activeIndex];
+            if (chosen) {
+              this.applyFavoriteItem(chosen.item);
+              return true;
+            }
+            return false;
+          }
           const chosen = this.acState.items[this.acState.activeIndex];
           if (chosen) {
             this.applyAutocompleteItem(chosen);
@@ -1856,6 +1876,12 @@ export class VisualPromptCmEditor {
     this.syncDecorations(null);
   }
 
+  private getAutocompleteItemCount(): number {
+    return this.acState.mode === "favorites"
+      ? this.acState.favoriteItems.length
+      : this.acState.items.length;
+  }
+
   private emitAutocompleteState(): void {
     this.opts.onAutocompleteChange?.({ ...this.acState });
   }
@@ -1870,11 +1896,16 @@ export class VisualPromptCmEditor {
       this.acAbort = null;
     }
     this.acSeq += 1;
-    if (this.acState.open || this.acState.items.length > 0) {
+    if (
+      this.acState.open ||
+      this.acState.items.length > 0 ||
+      this.acState.favoriteItems.length > 0
+    ) {
       this.acState = {
         ...this.acState,
         open: false,
         items: [],
+        favoriteItems: [],
         activeIndex: 0,
       };
       this.emitAutocompleteState();
@@ -1882,8 +1913,9 @@ export class VisualPromptCmEditor {
   }
 
   setAutocompleteActiveIndex(index: number): void {
-    if (!this.acState.open || this.acState.items.length === 0) return;
-    const clamped = Math.max(0, Math.min(index, this.acState.items.length - 1));
+    const count = this.getAutocompleteItemCount();
+    if (!this.acState.open || count === 0) return;
+    const clamped = Math.max(0, Math.min(index, count - 1));
     if (clamped !== this.acState.activeIndex) {
       this.acState = { ...this.acState, activeIndex: clamped };
       this.emitAutocompleteState();
@@ -1946,6 +1978,37 @@ export class VisualPromptCmEditor {
     }
   }
 
+  applyFavoriteItem(item: FavoriteItem): void {
+    if (!this.acState.open) return;
+    const doc = this.view.state.doc;
+    const docLen = doc.length;
+    const from = Math.max(0, Math.min(this.acState.from, docLen));
+    const to = Math.max(from, Math.min(this.acState.to, docLen));
+    const content = item.content;
+    const endsWithSentencePunct = /[.!?。！？,\n]$/.test(content);
+    const curLine = doc.lineAt(to);
+    const tailOnLine = doc.sliceString(to, curLine.to);
+    const trailingDelimMatch = !endsWithSentencePunct
+      ? tailOnLine.match(/^[ \t]*[,，][ \t]*/)
+      : null;
+    const replaceTo = trailingDelimMatch ? to + trailingDelimMatch[0].length : to;
+    const insertText = endsWithSentencePunct ? content : `${content}, `;
+    this.closeAutocomplete();
+    this.suppressDocEvent = true;
+    try {
+      this.view.dispatch({
+        changes: { from, to: replaceTo, insert: insertText },
+        selection: { anchor: from + insertText.length },
+      });
+      this.opts.fsm.applyDiscreteCommand(this.view.state.doc.toString());
+      this.refreshSpans(from + insertText.length);
+      this.view.focus();
+    } finally {
+      this.suppressDocEvent = false;
+    }
+    this.opts.onFavoriteUsed?.(item);
+  }
+
   private scheduleAutocompleteQuery(explicit: boolean): void {
     const sel = this.view.state.selection.main;
     if (sel.from !== sel.to) {
@@ -1953,14 +2016,67 @@ export class VisualPromptCmEditor {
       return;
     }
     const pos = sel.head;
+    const line = this.view.state.doc.lineAt(pos);
+    const beforeCursor = line.text.slice(0, pos - line.from);
+
+    // 1. Check "/" favorites trigger at blank position (line start, whitespace, or comma)
+    const slashMatch = beforeCursor.match(/(?:^|[\s,，])\/([^\s,，]*)$/);
+    if (slashMatch) {
+      if (this.acTimer !== null) {
+        window.clearTimeout(this.acTimer);
+        this.acTimer = null;
+      }
+      if (this.acAbort) {
+        this.acAbort.abort();
+        this.acAbort = null;
+      }
+      const slashQuery = slashMatch[1] ?? "";
+      const slashFrom = pos - 1 - slashQuery.length;
+      const slashTo = pos;
+      const favorites = this.opts.getFavorites?.() ?? [];
+      const favCfg = this.opts.getFavoritesConfig?.();
+      const ranked = rankFavoritesForAutocomplete(
+        favorites,
+        slashQuery,
+        favCfg?.recent_used_count ?? 1,
+        favCfg?.recent_added_count ?? 1,
+        20
+      );
+      if (!ranked.length || !this.view.hasFocus) {
+        this.closeAutocomplete();
+        return;
+      }
+      const docLen = this.view.state.doc.length;
+      const coords =
+        this.view.coordsAtPos(Math.min(slashFrom, docLen), 1) ??
+        this.view.coordsAtPos(Math.min(slashTo, docLen));
+      if (!coords) {
+        this.closeAutocomplete();
+        return;
+      }
+      this.acState = {
+        open: true,
+        mode: "favorites",
+        query: slashQuery,
+        from: slashFrom,
+        to: slashTo,
+        items: [],
+        favoriteItems: ranked,
+        activeIndex: 0,
+        anchorLeft: coords.left,
+        anchorTop: coords.top,
+        anchorBottom: coords.bottom,
+      };
+      this.emitAutocompleteState();
+      return;
+    }
+
     const activeSpan = findActiveSpanAtPos(this.lastCst, pos);
     if (activeSpan && activeSpan.kind === "SENTENCE") {
       this.closeAutocomplete();
       return;
     }
 
-    const line = this.view.state.doc.lineAt(pos);
-    const beforeCursor = line.text.slice(0, pos - line.from);
     // Keep spaces inside multi-word Danbooru tags (e.g. "chromatic aberration") instead of splitting on whitespace.
     const segMatch = beforeCursor.match(/[^,，()/*]+$/);
     if (!segMatch || !segMatch[0]) {
@@ -2022,10 +2138,12 @@ export class VisualPromptCmEditor {
       }
       this.acState = {
         open: true,
+        mode: "dict",
         query,
         from,
         to,
         items,
+        favoriteItems: [],
         activeIndex: 0,
         anchorLeft: coords.left,
         anchorTop: coords.top,

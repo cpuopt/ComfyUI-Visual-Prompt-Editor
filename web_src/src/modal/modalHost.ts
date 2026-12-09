@@ -28,6 +28,7 @@ export interface ModalHostParams {
 interface EditorModalExposed {
   setDictKeys: (keys: Set<string>) => void;
   setPreviewCollection: (collection: VpePreviewCollection) => void;
+  setConfig: (cfg: PublicConfig) => void;
   emitCurrentBounds: () => void;
 }
 
@@ -75,11 +76,18 @@ export class VisualPromptModalHost {
   }
 
   setDictKeys(keys: Set<string>): void {
+    if (this.destroyed) return;
     this.vmRef?.setDictKeys(keys);
   }
 
   setPreviewCollection(collection: VpePreviewCollection): void {
+    if (this.destroyed) return;
     this.vmRef?.setPreviewCollection(collection);
+  }
+
+  setConfig(cfg: PublicConfig): void {
+    if (this.destroyed) return;
+    this.vmRef?.setConfig(cfg);
   }
 
   destroy(): void {

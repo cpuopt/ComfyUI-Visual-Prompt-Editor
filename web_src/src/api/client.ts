@@ -1,5 +1,6 @@
 import {
   DictSearchItem,
+  FavoriteItem,
   LLMPresetId,
   PublicConfig,
   SegmentTranslation,
@@ -250,5 +251,100 @@ export class VpeApiClient {
       }
     );
     await parseJsonOrThrow(resp);
+  }
+
+  async listFavorites(signal?: AbortSignal): Promise<FavoriteItem[]> {
+    const resp = await fetch(`${API_PREFIX}/favorites`, { signal });
+    const data = await parseJsonOrThrow<{ items: FavoriteItem[] }>(resp);
+    return data.items;
+  }
+
+  async createFavorite(
+    payload: {
+      content: string;
+      alias?: string;
+      note?: string;
+      preview_image_ids?: string[];
+    },
+    signal?: AbortSignal
+  ): Promise<{ item: FavoriteItem; created: boolean }> {
+    const resp = await fetch(`${API_PREFIX}/favorites`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    return parseJsonOrThrow<{ item: FavoriteItem; created: boolean }>(resp);
+  }
+
+  async updateFavorite(
+    favId: string,
+    payload: {
+      alias?: string;
+      note?: string;
+      content?: string;
+      preview_image_ids?: string[];
+    },
+    signal?: AbortSignal
+  ): Promise<FavoriteItem> {
+    const resp = await fetch(`${API_PREFIX}/favorites/${encodeURIComponent(favId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    const data = await parseJsonOrThrow<{ item: FavoriteItem }>(resp);
+    return data.item;
+  }
+
+  async deleteFavorite(favId: string, signal?: AbortSignal): Promise<boolean> {
+    const resp = await fetch(`${API_PREFIX}/favorites/${encodeURIComponent(favId)}`, {
+      method: "DELETE",
+      signal,
+    });
+    const data = await parseJsonOrThrow<{ deleted: boolean }>(resp);
+    return data.deleted;
+  }
+
+  async recordFavoriteUse(favId: string, signal?: AbortSignal): Promise<FavoriteItem> {
+    const resp = await fetch(`${API_PREFIX}/favorites/${encodeURIComponent(favId)}/use`, {
+      method: "POST",
+      signal,
+    });
+    const data = await parseJsonOrThrow<{ item: FavoriteItem }>(resp);
+    return data.item;
+  }
+
+  async uploadFavoriteImage(
+    favId: string,
+    file: Blob,
+    signal?: AbortSignal
+  ): Promise<{ image_id: string; item: FavoriteItem }> {
+    const form = new FormData();
+    form.append("file", file, "preview.png");
+    const resp = await fetch(`${API_PREFIX}/favorites/${encodeURIComponent(favId)}/images`, {
+      method: "POST",
+      body: form,
+      signal,
+    });
+    return parseJsonOrThrow<{ image_id: string; item: FavoriteItem }>(resp);
+  }
+
+  async deleteFavoriteImage(
+    favId: string,
+    imageId: string,
+    signal?: AbortSignal
+  ): Promise<FavoriteItem> {
+    const resp = await fetch(
+      `${API_PREFIX}/favorites/${encodeURIComponent(favId)}/images/${encodeURIComponent(imageId)}`,
+      { method: "DELETE", signal }
+    );
+    const data = await parseJsonOrThrow<{ item: FavoriteItem }>(resp);
+    return data.item;
+  }
+
+  getFavoriteImageUrl(imageId: string, width?: number): string {
+    const base = `${API_PREFIX}/favorites/images/${encodeURIComponent(imageId)}`;
+    return width && width > 0 ? `${base}?w=${width}` : base;
   }
 }

@@ -50,6 +50,8 @@ const lightboxOpen = ref(false);
 const dragFromIndex = ref<number | null>(null);
 const dragOverIndex = ref<number | null>(null);
 const clearConfirmOpen = ref(false);
+const removeConfirmOpen = ref(false);
+const pendingRemoveIndex = ref<number | null>(null);
 
 const items = computed(() => props.previewCollection.items ?? []);
 const safeActiveIndex = computed(() =>
@@ -148,6 +150,19 @@ function onClearAllClick() {
   clearConfirmOpen.value = true;
 }
 
+function requestRemovePreview(index: number) {
+  if (index < 0 || index >= items.value.length) return;
+  pendingRemoveIndex.value = index;
+  removeConfirmOpen.value = true;
+}
+
+function confirmRemovePreview() {
+  if (pendingRemoveIndex.value === null) return;
+  const idx = pendingRemoveIndex.value;
+  pendingRemoveIndex.value = null;
+  emit("remove-preview", idx);
+}
+
 function onThumbDragStart(idx: number, e: DragEvent) {
   dragFromIndex.value = idx;
   if (e.dataTransfer) {
@@ -182,6 +197,7 @@ function onThumbDragEnd() {
   <aside
     class="w-full h-full bg-muted/40 p-3 flex flex-col gap-3 min-h-0 overflow-hidden"
   >
+    <div class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 pr-0.5">
     <!-- Node Reference Preview Card (Multi-Image) -->
     <Card class="overflow-hidden shrink-0">
       <div
@@ -271,7 +287,7 @@ function onThumbDragEnd() {
               size="icon-sm"
               class="bg-background/85 backdrop-blur-xs border border-border shadow-xs hover:text-destructive"
               title="删除当前图片"
-              @click.stop="emit('remove-preview', safeActiveIndex)"
+              @click.stop="requestRemovePreview(safeActiveIndex)"
             >
               <Trash2 />
             </Button>
@@ -358,7 +374,7 @@ function onThumbDragEnd() {
               type="button"
               class="absolute top-0.5 right-0.5 size-4 rounded-sm bg-black/75 text-white flex items-center justify-center opacity-0 group-hover/thumb:opacity-100 transition-opacity cursor-pointer border-0 p-0"
               title="删除此图"
-              @click.stop="emit('remove-preview', idx)"
+              @click.stop="requestRemovePreview(idx)"
             >
               <X class="size-2.5" />
             </button>
@@ -386,6 +402,22 @@ function onThumbDragEnd() {
       @select-index="emit('select-preview', $event)"
     />
 
+    <!-- Confirm Remove Single Preview Dialog -->
+    <ConfirmDialog
+      v-model:open="removeConfirmOpen"
+      title="删除节点参考图？"
+      :description="
+        pendingRemoveIndex !== null
+          ? `确定要删除第 ${pendingRemoveIndex + 1} 张节点参考图吗？此操作不可撤销。`
+          : '确定要删除此节点参考图吗？此操作不可撤销。'
+      "
+      confirm-text="确认删除"
+      cancel-text="取消"
+      :destructive="true"
+      :is-dark="Boolean(isDark)"
+      @confirm="confirmRemovePreview"
+    />
+
     <!-- Confirm Clear All Dialog -->
     <ConfirmDialog
       v-model:open="clearConfirmOpen"
@@ -401,8 +433,8 @@ function onThumbDragEnd() {
     <!-- Selection Inspector Card -->
     <Card
       :class="[
-        'p-3 flex flex-col gap-2.5 min-h-0 overflow-hidden',
-        isSentence ? 'flex-1' : 'flex-initial',
+        'p-3 flex flex-col gap-2.5 shrink-0',
+        isSentence ? 'flex-1 min-h-[140px]' : 'flex-initial',
       ]"
     >
       <div class="flex items-center justify-between gap-2 shrink-0">
@@ -429,9 +461,10 @@ function onThumbDragEnd() {
         @compositionend="onCompositionEnd"
       />
     </Card>
+    </div>
 
     <!-- Status Footer -->
-    <div class="mt-auto shrink-0 pt-2 border-t border-border flex flex-col gap-1 text-[11.5px] text-muted-foreground">
+    <div class="shrink-0 pt-2 border-t border-border flex flex-col gap-1 text-[11.5px] text-muted-foreground">
       <div class="group flex items-center gap-1.5 text-foreground min-w-0 py-0.5 -my-0.5">
         <span
           :class="[

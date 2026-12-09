@@ -3,6 +3,7 @@ import { VpeApiClient } from "../api/client";
 import NodeCard from "../components/node/NodeCard.vue";
 import { VisualPromptModalHost } from "../modal/modalHost";
 import {
+  DEFAULT_EDITOR_APPEARANCE,
   MAX_PREVIEW_IMAGES,
   PublicConfig,
   TranslationDisplayMode,
@@ -238,31 +239,84 @@ function getNodeIdString(node: ComfyNodeLike): string {
     : "";
 }
 
+function defaultPublicConfig(): PublicConfig {
+  return {
+    dict_url: "",
+    replace_underscore_with_space: true,
+    auto_space_after_comma: true,
+    embed_base64_in_workflow: false,
+    auto_cache_preview_url: true,
+    asset_cache_max_mb: 256,
+    expand_shortcut: "Alt+Shift+ArrowRight",
+    shrink_shortcut: "Alt+Shift+ArrowLeft",
+    editor_appearance: { ...DEFAULT_EDITOR_APPEARANCE },
+    translation: {
+      provider: "bing",
+      auto_translate_on_exit: true,
+      target_lang: "zh",
+      third_party_url: "",
+      third_party_model: "",
+    },
+    llm: {
+      base_url: "",
+      model: "",
+      vision_model: "",
+      timeout_seconds: 30,
+    },
+    favorites: {
+      recent_used_count: 1,
+      recent_added_count: 1,
+    },
+  };
+}
+
 export class ComfyHostAdapter {
   private api = new VpeApiClient();
   private dictKeys = new Set<string>();
   private dictLoaded = false;
+  private dictKeysPromise: Promise<Set<string>> | null = null;
   private config: PublicConfig | null = null;
+  private configPromise: Promise<PublicConfig> | null = null;
 
   private async ensureConfig(): Promise<PublicConfig> {
-    if (!this.config) {
-      this.config = await this.api.getConfig();
+    if (this.config) {
+      return this.config;
     }
-    return this.config;
+    if (!this.configPromise) {
+      this.configPromise = this.api
+        .getConfig()
+        .then((cfg) => {
+          this.config = cfg;
+          return cfg;
+        })
+        .finally(() => {
+          this.configPromise = null;
+        });
+    }
+    return this.configPromise;
   }
 
   private async ensureDictKeys(force = false): Promise<Set<string>> {
     if (this.dictLoaded && !force) {
       return this.dictKeys;
     }
-    try {
-      const payload = await this.api.fetchDictionaryKeys();
-      this.dictKeys = new Set(payload.keys);
-      this.dictLoaded = true;
-    } catch {
-      // Keep existing key set if offline
+    if (!this.dictKeysPromise || force) {
+      this.dictKeysPromise = this.api
+        .fetchDictionaryKeys()
+        .then((payload) => {
+          this.dictKeys = new Set(payload.keys);
+          this.dictLoaded = true;
+          return this.dictKeys;
+        })
+        .catch(() => {
+          // Keep existing key set if offline
+          return this.dictKeys;
+        })
+        .finally(() => {
+          this.dictKeysPromise = null;
+        });
     }
-    return this.dictKeys;
+    return this.dictKeysPromise;
   }
 
   attachToNode(node: ComfyNodeLike): void {
@@ -284,6 +338,7 @@ export class ComfyHostAdapter {
       activeIndex: 0,
       previewStatus: "",
       urlLoading: false,
+      editorOpen: false,
     });
 
     let cardVmRef: { clearLocalUrl: () => void; showToast: (msg: string) => void } | null = null;
@@ -332,21 +387,23 @@ export class ComfyHostAdapter {
       await renderPreview(false);
     };
 
-    const openEditorModal = async () => {
-      if (activeModal) return;
+    const openEditorModal = () => {
+      if (activeModal || cardState.editorOpen) return;
+      cardState.editorOpen = true;
+
       const initialText = String(selfWidget?.value ?? cardState.selfText);
-      const [cfg, keys] = await Promise.all([this.ensureConfig(), this.ensureDictKeys()]);
       const meta = readMeta(node);
       const collection = getCollectionFromMeta(meta);
+      const initialConfig = this.config ?? defaultPublicConfig();
 
-      activeModal = new VisualPromptModalHost({
+      const modal = new VisualPromptModalHost({
         api: this.api,
         initialText,
         previewCollection: collection,
         initialBounds: readStoredNodeBounds(node),
         initialTranslationMode: readStoredNodeTranslationMode(node),
-        dictKeys: keys,
-        config: cfg,
+        dictKeys: this.dictKeys,
+        config: initialConfig,
         onTextSync: (newText) => {
           cardState.selfText = newText;
           if (selfWidget) {
@@ -373,8 +430,32 @@ export class ComfyHostAdapter {
         },
         onClose: () => {
           activeModal = null;
+          cardState.editorOpen = false;
         },
       });
+      activeModal = modal;
+
+      if (!this.config) {
+        void this.ensureConfig()
+          .then((cfg) => {
+            modal.setConfig(cfg);
+          })
+          .catch(() => {
+            // Keep default fallback config if offline
+          });
+      }
+
+      if (!this.dictLoaded) {
+        void this.ensureDictKeys()
+          .then((keys) => {
+            if (keys.size > 0) {
+              modal.setDictKeys(keys);
+            }
+          })
+          .catch(() => {
+            // Keep existing key set if offline
+          });
+      }
     };
 
     const renderPreview = async (allowBackendFallback = true) => {
@@ -612,6 +693,7 @@ export class ComfyHostAdapter {
           activeIndex: cardState.activeIndex,
           previewStatus: cardState.previewStatus,
           urlLoading: cardState.urlLoading,
+          editorOpen: cardState.editorOpen,
           "onUpdate:selfText": (val: string) => {
             cardState.selfText = val;
             if (selfWidget) {
@@ -676,6 +758,7 @@ export class ComfyHostAdapter {
     node.onRemoved = () => {
       activeModal?.destroy();
       activeModal = null;
+      cardState.editorOpen = false;
       nodeApp.unmount();
       origOnRemoved?.call(node);
     };

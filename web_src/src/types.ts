@@ -83,6 +83,9 @@ export interface CustomLLMPreset {
   instruction: string;
 }
 
+export type ActiveInlineBorderStyle = "dashed" | "solid" | "none";
+export type ActiveInlineHeightMode = "fit_text" | "line_height";
+
 export interface EditorColorPalette {
   editor_bg: string;
   text_color: string;
@@ -92,6 +95,8 @@ export interface EditorColorPalette {
   active_line_border: string;
   selection_bg: string;
   accent_color: string;
+  active_inline_border: string;
+  active_inline_bg: string;
 }
 
 export interface EditorThemeColors {
@@ -108,6 +113,8 @@ export const EMPTY_EDITOR_COLOR_PALETTE: EditorColorPalette = {
   active_line_border: "",
   selection_bg: "",
   accent_color: "",
+  active_inline_border: "",
+  active_inline_bg: "",
 };
 
 /** Reference fallback hex values shown in color pickers when a color is set to theme default (""). */
@@ -120,6 +127,8 @@ export const DEFAULT_LIGHT_COLOR_PREVIEW: EditorColorPalette = {
   active_line_border: "#d4d4d8",
   selection_bg: "#add6ff",
   accent_color: "#2563eb",
+  active_inline_border: "#2563eb",
+  active_inline_bg: "#2563eb",
 };
 
 export const DEFAULT_DARK_COLOR_PREVIEW: EditorColorPalette = {
@@ -131,6 +140,8 @@ export const DEFAULT_DARK_COLOR_PREVIEW: EditorColorPalette = {
   active_line_border: "#3f3f46",
   selection_bg: "#264f78",
   accent_color: "#60a5fa",
+  active_inline_border: "#60a5fa",
+  active_inline_bg: "#60a5fa",
 };
 
 export interface EditorAppearanceConfig {
@@ -141,6 +152,19 @@ export interface EditorAppearanceConfig {
   bracket_matching: boolean;
   highlight_selection_matches: boolean;
   vscode_chrome_style: boolean;
+  active_inline_border_style?: ActiveInlineBorderStyle;
+  active_inline_height_mode?: ActiveInlineHeightMode;
+  active_inline_padding_x?: number;
+  editor_font_size?: number;
+  editor_line_height?: number;
+  gutter_font_size?: number;
+  trans_tag_font_size?: number;
+  trans_sentence_font_size?: number;
+  editor_padding_top?: number;
+  editor_padding_right?: number;
+  editor_padding_left?: number;
+  gutter_gap?: number;
+  trans_bottom_gap?: number;
   colors?: {
     light?: Partial<EditorColorPalette>;
     dark?: Partial<EditorColorPalette>;
@@ -155,11 +179,40 @@ export const DEFAULT_EDITOR_APPEARANCE: EditorAppearanceConfig = {
   bracket_matching: true,
   highlight_selection_matches: true,
   vscode_chrome_style: true,
+  active_inline_border_style: "dashed",
+  active_inline_height_mode: "fit_text",
+  active_inline_padding_x: 0,
+  editor_font_size: 14.5,
+  editor_line_height: 1.78,
+  gutter_font_size: 11.5,
+  trans_tag_font_size: 11.5,
+  trans_sentence_font_size: 12,
+  editor_padding_top: 18,
+  editor_padding_right: 24,
+  editor_padding_left: 8,
+  gutter_gap: 12,
+  trans_bottom_gap: 8,
   colors: {
     light: { ...EMPTY_EDITOR_COLOR_PALETTE },
     dark: { ...EMPTY_EDITOR_COLOR_PALETTE },
   },
 };
+
+export interface FavoriteItem {
+  id: string;
+  content: string;
+  alias: string;
+  note: string;
+  preview_image_ids: string[];
+  use_count: number;
+  created_at: number;
+  last_used_at: number | null;
+}
+
+export interface FavoritesConfig {
+  recent_used_count: number;
+  recent_added_count: number;
+}
 
 export interface PublicConfig {
   dict_url: string;
@@ -193,6 +246,7 @@ export interface PublicConfig {
     translation_api_key_set: boolean;
     translation_api_key_masked: string;
   };
+  favorites?: FavoritesConfig;
 }
 
 export interface ApiErrorPayload {

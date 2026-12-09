@@ -32,6 +32,7 @@ const props = defineProps<{
   activeIndex: number;
   previewStatus: string;
   urlLoading?: boolean;
+  editorOpen?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -56,6 +57,21 @@ const mainAreaEl = ref<HTMLDivElement | null>(null);
 const isPreviewFocused = ref(false);
 const lightboxOpen = ref(false);
 const clearConfirmOpen = ref(false);
+const removeConfirmOpen = ref(false);
+const pendingRemoveIndex = ref<number | null>(null);
+
+function requestRemovePreview(index: number) {
+  if (index < 0 || index >= previews.value.length) return;
+  pendingRemoveIndex.value = index;
+  removeConfirmOpen.value = true;
+}
+
+function confirmRemovePreview() {
+  if (pendingRemoveIndex.value === null) return;
+  const idx = pendingRemoveIndex.value;
+  pendingRemoveIndex.value = null;
+  emit("remove-preview", idx);
+}
 const fileInputEl = ref<HTMLInputElement | null>(null);
 const filePickMode = ref<"append" | "replace">("append");
 const previewBoxEl = ref<HTMLDivElement | null>(null);
@@ -652,7 +668,7 @@ onBeforeUnmount(() => {
             <ContextMenuItem
               destructive
               :disabled="previews.length === 0"
-              @select="emit('remove-preview', safeActiveIndex)"
+              @select="requestRemovePreview(safeActiveIndex)"
             >
               <Trash2 />
               <span>{{ hasMultiple ? "删除当前图" : "清除" }}</span>
@@ -697,7 +713,7 @@ onBeforeUnmount(() => {
               type="button"
               class="absolute top-0 right-0 size-3.5 bg-black/75 text-white flex items-center justify-center opacity-0 group-hover/thumb:opacity-100 transition-opacity cursor-pointer border-0 p-0"
               title="删除此图"
-              @click.stop="emit('remove-preview', idx)"
+              @click.stop="requestRemovePreview(idx)"
             >
               <X class="size-2.5" />
             </button>
@@ -769,6 +785,7 @@ onBeforeUnmount(() => {
       variant="default"
       size="sm"
       class="w-full shrink-0"
+      :disabled="editorOpen"
       @click="emit('open-editor')"
     >
       <ExternalLink />
@@ -782,6 +799,22 @@ onBeforeUnmount(() => {
       :initial-index="safeActiveIndex"
       :is-dark="true"
       @select-index="emit('select-preview', $event)"
+    />
+
+    <!-- Confirm Remove Single Preview Dialog -->
+    <ConfirmDialog
+      v-model:open="removeConfirmOpen"
+      title="删除节点参考图？"
+      :description="
+        pendingRemoveIndex !== null
+          ? `确定要删除第 ${pendingRemoveIndex + 1} 张节点参考图吗？此操作不可撤销。`
+          : '确定要删除此节点参考图吗？此操作不可撤销。'
+      "
+      confirm-text="确认删除"
+      cancel-text="取消"
+      :destructive="true"
+      :is-dark="true"
+      @confirm="confirmRemovePreview"
     />
 
     <!-- Confirm Clear All Dialog -->

@@ -62,6 +62,60 @@ const COLOR_FIELDS: Array<{ key: ColorFieldKey; label: string }> = [
   { key: "active_line_border", label: "当前行边框色" },
   { key: "selection_bg", label: "选区背景色" },
   { key: "accent_color", label: "高亮与光标色" },
+  { key: "active_inline_border", label: "编辑态区域边框色" },
+  { key: "active_inline_bg", label: "编辑态区域背景色" },
+];
+
+const ACTIVE_INLINE_BORDER_OPTIONS: Array<{
+  value: "dashed" | "solid" | "none";
+  label: string;
+}> = [
+  { value: "dashed", label: "虚线" },
+  { value: "solid", label: "实线" },
+  { value: "none", label: "无边框" },
+];
+
+const ACTIVE_INLINE_HEIGHT_OPTIONS: Array<{
+  value: "fit_text" | "line_height";
+  label: string;
+}> = [
+  { value: "fit_text", label: "适应文字" },
+  { value: "line_height", label: "与行高相同" },
+];
+
+type SizeFieldKey =
+  | "editor_font_size"
+  | "editor_line_height"
+  | "gutter_font_size"
+  | "trans_tag_font_size"
+  | "trans_sentence_font_size"
+  | "editor_padding_top"
+  | "editor_padding_right"
+  | "editor_padding_left"
+  | "gutter_gap"
+  | "trans_bottom_gap"
+  | "active_inline_padding_x";
+
+const SIZE_FIELDS: Array<{
+  key: SizeFieldKey;
+  label: string;
+  unit: string;
+  min: number;
+  max: number;
+  step: number;
+  defaultVal: number;
+}> = [
+  { key: "editor_font_size", label: "原文字号", unit: "px", min: 10, max: 32, step: 0.5, defaultVal: 14.5 },
+  { key: "editor_line_height", label: "原文行高", unit: "倍", min: 1.0, max: 3.0, step: 0.02, defaultVal: 1.78 },
+  { key: "gutter_font_size", label: "行号字号", unit: "px", min: 8, max: 24, step: 0.5, defaultVal: 11.5 },
+  { key: "trans_tag_font_size", label: "词条翻译字号", unit: "px", min: 8, max: 24, step: 0.5, defaultVal: 11.5 },
+  { key: "trans_sentence_font_size", label: "句子翻译字号", unit: "px", min: 8, max: 24, step: 0.5, defaultVal: 12 },
+  { key: "editor_padding_top", label: "编辑区上边距", unit: "px", min: 0, max: 64, step: 1, defaultVal: 18 },
+  { key: "editor_padding_right", label: "编辑区右边距", unit: "px", min: 0, max: 64, step: 1, defaultVal: 24 },
+  { key: "editor_padding_left", label: "编辑区左边距", unit: "px", min: 0, max: 64, step: 1, defaultVal: 8 },
+  { key: "gutter_gap", label: "行号与正文间距", unit: "px", min: 0, max: 40, step: 1, defaultVal: 12 },
+  { key: "trans_bottom_gap", label: "翻译块底部间距", unit: "px", min: 0, max: 32, step: 1, defaultVal: 8 },
+  { key: "active_inline_padding_x", label: "编辑态左右内边距", unit: "px", min: 0, max: 16, step: 1, defaultVal: 0 },
 ];
 
 // Draft fields synced from props.config
@@ -69,6 +123,8 @@ const dictUrl = ref("");
 const replaceUnderscore = ref(true);
 const autoSpaceAfterComma = ref(true);
 const embedBase64 = ref(false);
+const favRecentUsedCount = ref(1);
+const favRecentAddedCount = ref(1);
 const appearance = ref<EditorAppearanceConfig>({
   ...DEFAULT_EDITOR_APPEARANCE,
   colors: {
@@ -103,8 +159,72 @@ const hasCustomColorsInActiveTheme = computed(() =>
   COLOR_FIELDS.some((f) => Boolean(activeColorPalette.value[f.key]))
 );
 
-function setColorField(key: ColorFieldKey, value: string) {
-  activeColorPalette.value[key] = value;
+function parseCssColor(raw: string | undefined, fallbackHex: string): { hex: string; alpha: number } {
+  const s = (raw || "").trim();
+  if (s.toLowerCase() === "transparent") {
+    return { hex: fallbackHex, alpha: 0 };
+  }
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) {
+    return { hex: s.toLowerCase(), alpha: 1 };
+  }
+  if (/^#[0-9a-fA-F]{8}$/.test(s)) {
+    const a = parseInt(s.slice(7, 9), 16) / 255;
+    return { hex: s.slice(0, 7).toLowerCase(), alpha: Math.round(a * 100) / 100 };
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(s)) {
+    const hex = `#${s[1]}${s[1]}${s[2]}${s[2]}${s[3]}${s[3]}`.toLowerCase();
+    return { hex, alpha: 1 };
+  }
+  const rgbaMatch = s.match(
+    /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/i
+  );
+  if (rgbaMatch) {
+    const toHex = (n: string) =>
+      Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, "0");
+    const hex = `#${toHex(rgbaMatch[1])}${toHex(rgbaMatch[2])}${toHex(rgbaMatch[3])}`;
+    const alpha = rgbaMatch[4] !== undefined ? Math.max(0, Math.min(1, Number(rgbaMatch[4]))) : 1;
+    return { hex, alpha: Math.round(alpha * 100) / 100 };
+  }
+  return { hex: fallbackHex, alpha: 1 };
+}
+
+function formatCssColor(hex: string, alpha: number): string {
+  const cleanHex = /^#[0-9a-fA-F]{6}$/.test(hex) ? hex.toLowerCase() : "#000000";
+  const a = Math.max(0, Math.min(1, Math.round(alpha * 100) / 100));
+  if (a <= 0) return "transparent";
+  if (a >= 1) return cleanHex;
+  const r = parseInt(cleanHex.slice(1, 3), 16);
+  const g = parseInt(cleanHex.slice(3, 5), 16);
+  const b = parseInt(cleanHex.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
+function getColorPickerHex(key: ColorFieldKey): string {
+  return parseCssColor(activeColorPalette.value[key], defaultColorPreview.value[key]).hex;
+}
+
+function getColorAlphaPercent(key: ColorFieldKey): number {
+  return Math.round(
+    parseCssColor(activeColorPalette.value[key], defaultColorPreview.value[key]).alpha * 100
+  );
+}
+
+function setColorFieldHex(key: ColorFieldKey, hex: string) {
+  const { alpha } = parseCssColor(activeColorPalette.value[key], defaultColorPreview.value[key]);
+  activeColorPalette.value[key] = formatCssColor(hex, alpha <= 0 ? 1 : alpha);
+}
+
+function setColorFieldTransparent(key: ColorFieldKey) {
+  activeColorPalette.value[key] = "transparent";
+}
+
+function setColorFieldAlpha(key: ColorFieldKey, alphaPercent: number) {
+  const { hex } = parseCssColor(activeColorPalette.value[key], defaultColorPreview.value[key]);
+  activeColorPalette.value[key] = formatCssColor(hex, alphaPercent / 100);
+}
+
+function setColorFieldText(key: ColorFieldKey, raw: string) {
+  activeColorPalette.value[key] = raw.trim();
 }
 
 function resetColorField(key: ColorFieldKey) {
@@ -119,6 +239,17 @@ function resetActiveThemeColors() {
     "status",
     `已重置${editingColorTheme.value === "dark" ? "深色" : "浅色"}主题编辑器颜色为默认（保存设置后生效）`
   );
+}
+
+const hasCustomSizes = computed(() =>
+  SIZE_FIELDS.some((f) => Number(appearance.value[f.key] ?? f.defaultVal) !== f.defaultVal)
+);
+
+function resetEditorSizes() {
+  for (const field of SIZE_FIELDS) {
+    appearance.value[field.key] = field.defaultVal;
+  }
+  emit("status", "已重置编辑器文字与边距尺寸为默认（保存设置后生效）");
 }
 
 const transProvider = ref<PublicConfig["translation"]["provider"]>("bing");
@@ -161,6 +292,8 @@ function normalizePalette(raw?: Partial<EditorColorPalette>): EditorColorPalette
     active_line_border: raw?.active_line_border ?? "",
     selection_bg: raw?.selection_bg ?? "",
     accent_color: raw?.accent_color ?? "",
+    active_inline_border: raw?.active_inline_border ?? "",
+    active_inline_bg: raw?.active_inline_bg ?? "",
   };
 }
 
@@ -170,6 +303,8 @@ function syncFromConfig(cfg: PublicConfig) {
   replaceUnderscore.value = cfg.replace_underscore_with_space;
   autoSpaceAfterComma.value = cfg.auto_space_after_comma ?? true;
   embedBase64.value = cfg.embed_base64_in_workflow;
+  favRecentUsedCount.value = Math.max(0, Number(cfg.favorites?.recent_used_count ?? 1) || 0);
+  favRecentAddedCount.value = Math.max(0, Number(cfg.favorites?.recent_added_count ?? 1) || 0);
   appearance.value = {
     highlight_active_line:
       cfg.editor_appearance?.highlight_active_line ??
@@ -187,6 +322,36 @@ function syncFromConfig(cfg: PublicConfig) {
       DEFAULT_EDITOR_APPEARANCE.highlight_selection_matches,
     vscode_chrome_style:
       cfg.editor_appearance?.vscode_chrome_style ?? DEFAULT_EDITOR_APPEARANCE.vscode_chrome_style,
+    active_inline_border_style:
+      cfg.editor_appearance?.active_inline_border_style ??
+      DEFAULT_EDITOR_APPEARANCE.active_inline_border_style,
+    active_inline_height_mode:
+      cfg.editor_appearance?.active_inline_height_mode ??
+      DEFAULT_EDITOR_APPEARANCE.active_inline_height_mode,
+    active_inline_padding_x:
+      cfg.editor_appearance?.active_inline_padding_x ??
+      DEFAULT_EDITOR_APPEARANCE.active_inline_padding_x,
+    editor_font_size:
+      cfg.editor_appearance?.editor_font_size ?? DEFAULT_EDITOR_APPEARANCE.editor_font_size,
+    editor_line_height:
+      cfg.editor_appearance?.editor_line_height ?? DEFAULT_EDITOR_APPEARANCE.editor_line_height,
+    gutter_font_size:
+      cfg.editor_appearance?.gutter_font_size ?? DEFAULT_EDITOR_APPEARANCE.gutter_font_size,
+    trans_tag_font_size:
+      cfg.editor_appearance?.trans_tag_font_size ?? DEFAULT_EDITOR_APPEARANCE.trans_tag_font_size,
+    trans_sentence_font_size:
+      cfg.editor_appearance?.trans_sentence_font_size ??
+      DEFAULT_EDITOR_APPEARANCE.trans_sentence_font_size,
+    editor_padding_top:
+      cfg.editor_appearance?.editor_padding_top ?? DEFAULT_EDITOR_APPEARANCE.editor_padding_top,
+    editor_padding_right:
+      cfg.editor_appearance?.editor_padding_right ??
+      DEFAULT_EDITOR_APPEARANCE.editor_padding_right,
+    editor_padding_left:
+      cfg.editor_appearance?.editor_padding_left ?? DEFAULT_EDITOR_APPEARANCE.editor_padding_left,
+    gutter_gap: cfg.editor_appearance?.gutter_gap ?? DEFAULT_EDITOR_APPEARANCE.gutter_gap,
+    trans_bottom_gap:
+      cfg.editor_appearance?.trans_bottom_gap ?? DEFAULT_EDITOR_APPEARANCE.trans_bottom_gap,
     colors: {
       light: normalizePalette(cfg.editor_appearance?.colors?.light),
       dark: normalizePalette(cfg.editor_appearance?.colors?.dark),
@@ -370,6 +535,10 @@ async function onSaveAll() {
       replace_underscore_with_space: replaceUnderscore.value,
       auto_space_after_comma: autoSpaceAfterComma.value,
       embed_base64_in_workflow: embedBase64.value,
+      favorites: {
+        recent_used_count: Math.max(0, Math.floor(Number(favRecentUsedCount.value) || 0)),
+        recent_added_count: Math.max(0, Math.floor(Number(favRecentAddedCount.value) || 0)),
+      },
       editor_appearance: {
         ...appearance.value,
         colors: {
@@ -472,6 +641,34 @@ async function onSaveAll() {
             <input v-model="embedBase64" type="checkbox" class="accent-primary cursor-pointer" />
             <span>工作流 JSON 同时保存压缩 base64 缩略图</span>
           </label>
+
+          <div class="pt-2 mt-1 border-t border-border flex flex-col gap-2">
+            <span class="text-xs font-medium text-muted-foreground">
+              收藏夹 “/” 自动填充默认排序
+            </span>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="flex flex-col gap-1">
+                <label class="text-[11px] text-muted-foreground">最近使用置顶数 (n)</label>
+                <Input
+                  v-model.number="favRecentUsedCount"
+                  type="number"
+                  min="0"
+                  max="20"
+                  class="h-8 text-xs font-mono"
+                />
+              </div>
+              <div class="flex flex-col gap-1">
+                <label class="text-[11px] text-muted-foreground">最新收藏置顶数 (m)</label>
+                <Input
+                  v-model.number="favRecentAddedCount"
+                  type="number"
+                  min="0"
+                  max="20"
+                  class="h-8 text-xs font-mono"
+                />
+              </div>
+            </div>
+          </div>
         </TabsContent>
 
         <!-- Tab 2: Appearance & Colors -->
@@ -543,6 +740,85 @@ async function onSaveAll() {
               />
               <span>VS Code 风格滚动条、选区与光标样式</span>
             </label>
+
+            <div class="flex items-center justify-between gap-2 pt-1">
+              <span class="text-xs text-foreground">编辑态区域边框样式</span>
+              <div class="inline-flex items-center rounded-md border border-border bg-muted p-0.5 text-[11px]">
+                <button
+                  v-for="opt in ACTIVE_INLINE_BORDER_OPTIONS"
+                  :key="opt.value"
+                  type="button"
+                  :class="[
+                    'px-2 py-0.5 rounded-sm transition-colors cursor-pointer',
+                    (appearance.active_inline_border_style || 'dashed') === opt.value
+                      ? 'bg-background text-foreground shadow-xs font-medium'
+                      : 'text-muted-foreground hover:text-foreground',
+                  ]"
+                  @click="appearance.active_inline_border_style = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs text-foreground">编辑态区域边框高度</span>
+              <div class="inline-flex items-center rounded-md border border-border bg-muted p-0.5 text-[11px]">
+                <button
+                  v-for="opt in ACTIVE_INLINE_HEIGHT_OPTIONS"
+                  :key="opt.value"
+                  type="button"
+                  :class="[
+                    'px-2 py-0.5 rounded-sm transition-colors cursor-pointer',
+                    (appearance.active_inline_height_mode || 'fit_text') === opt.value
+                      ? 'bg-background text-foreground shadow-xs font-medium'
+                      : 'text-muted-foreground hover:text-foreground',
+                  ]"
+                  @click="appearance.active_inline_height_mode = opt.value"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pt-3 mt-0.5 border-t border-border flex flex-col gap-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-muted-foreground">
+                文字与边距尺寸（实时预览）
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                class="h-6 px-2 text-[11px]"
+                :disabled="!hasCustomSizes"
+                @click="resetEditorSizes"
+              >
+                <RotateCcw class="size-3" />
+                <span>恢复默认</span>
+              </Button>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2">
+              <div
+                v-for="field in SIZE_FIELDS"
+                :key="field.key"
+                class="flex flex-col gap-1"
+              >
+                <label class="text-[11px] text-muted-foreground flex items-center justify-between">
+                  <span>{{ field.label }}</span>
+                  <span class="text-[10px] opacity-70">{{ field.unit }}</span>
+                </label>
+                <Input
+                  v-model.number="appearance[field.key]"
+                  type="number"
+                  :min="field.min"
+                  :max="field.max"
+                  :step="field.step"
+                  class="h-7 text-xs font-mono"
+                />
+              </div>
+            </div>
           </div>
 
           <div class="pt-3 mt-0.5 border-t border-border flex flex-col gap-2.5">
@@ -591,41 +867,73 @@ async function onSaveAll() {
               <div
                 v-for="field in COLOR_FIELDS"
                 :key="field.key"
-                class="flex items-center justify-between gap-2 py-1 px-2 rounded-md border border-border/70 bg-muted/25"
+                class="flex flex-col gap-1.5 py-1.5 px-2 rounded-md border border-border/70 bg-muted/25"
               >
-                <span class="text-xs text-foreground truncate">{{ field.label }}</span>
-                <div class="flex items-center gap-1.5 shrink-0">
-                  <span
-                    class="text-[11px] font-mono tabular-nums"
-                    :class="activeColorPalette[field.key] ? 'text-foreground' : 'text-muted-foreground'"
-                  >
-                    {{ activeColorPalette[field.key] ? activeColorPalette[field.key].toUpperCase() : "默认" }}
-                  </span>
-                  <label
-                    class="relative inline-flex items-center justify-center w-6 h-6 rounded border border-border overflow-hidden cursor-pointer shadow-xs"
-                    :title="`选择${field.label}`"
-                    :style="{
-                      backgroundColor:
-                        activeColorPalette[field.key] || defaultColorPreview[field.key],
-                    }"
-                  >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs text-foreground truncate">{{ field.label }}</span>
+                  <div class="flex items-center gap-1.5 shrink-0">
                     <input
-                      type="color"
-                      class="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
-                      :value="activeColorPalette[field.key] || defaultColorPreview[field.key]"
-                      @input="setColorField(field.key, ($event.target as HTMLInputElement).value)"
+                      type="text"
+                      :value="activeColorPalette[field.key]"
+                      placeholder="默认"
+                      class="w-[138px] h-6 px-1.5 rounded border border-input bg-background text-[11px] font-mono text-foreground placeholder:text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      @input="setColorFieldText(field.key, ($event.target as HTMLInputElement).value)"
                     />
-                  </label>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    class="h-6 w-6"
-                    :disabled="!activeColorPalette[field.key]"
-                    title="恢复默认"
-                    @click="resetColorField(field.key)"
-                  >
-                    <RotateCcw class="size-3" />
-                  </Button>
+                    <label
+                      class="relative inline-flex items-center justify-center w-6 h-6 rounded border border-border overflow-hidden cursor-pointer shadow-xs shrink-0"
+                      :title="`选择${field.label}`"
+                      :style="{
+                        backgroundColor:
+                          activeColorPalette[field.key] || defaultColorPreview[field.key],
+                      }"
+                    >
+                      <input
+                        type="color"
+                        class="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
+                        :value="getColorPickerHex(field.key)"
+                        @input="setColorFieldHex(field.key, ($event.target as HTMLInputElement).value)"
+                      />
+                    </label>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="h-6 px-1.5 text-[10px]"
+                      :class="
+                        activeColorPalette[field.key]?.toLowerCase() === 'transparent'
+                          ? 'bg-accent text-accent-foreground font-medium'
+                          : 'text-muted-foreground'
+                      "
+                      title="设为透明/无颜色"
+                      @click="setColorFieldTransparent(field.key)"
+                    >
+                      透明
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      class="h-6 w-6"
+                      :disabled="!activeColorPalette[field.key]"
+                      title="恢复默认"
+                      @click="resetColorField(field.key)"
+                    >
+                      <RotateCcw class="size-3" />
+                    </Button>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2">
+                  <span class="text-[10px] text-muted-foreground shrink-0">透明度</span>
+                  <input
+                    type="range"
+                    min="0"
+                    max="100"
+                    step="1"
+                    :value="getColorAlphaPercent(field.key)"
+                    class="flex-1 h-1.5 accent-primary cursor-pointer"
+                    @input="setColorFieldAlpha(field.key, Number(($event.target as HTMLInputElement).value))"
+                  />
+                  <span class="text-[10px] font-mono tabular-nums text-muted-foreground w-7 text-right shrink-0">
+                    {{ getColorAlphaPercent(field.key) }}%
+                  </span>
                 </div>
               </div>
             </div>

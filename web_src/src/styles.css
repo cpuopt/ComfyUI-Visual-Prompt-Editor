@@ -233,21 +233,21 @@
   height: 100%;
   color: var(--vpe-editor-fg, var(--foreground));
   font-family: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
-  font-size: 14.5px;
+  font-size: var(--vpe-editor-font-size, 14.5px);
   font-weight: 500;
 }
 
 .vpe-cm-host .cm-scroller {
   position: relative;
-  padding: 18px 24px 0 8px;
-  line-height: 1.78;
+  padding: var(--vpe-editor-padding-top, 18px) var(--vpe-editor-padding-right, 24px) 0 var(--vpe-editor-padding-left, 8px);
+  line-height: var(--vpe-editor-line-height, 1.78);
 }
 
 .vpe-cm-host .cm-gutters {
   background: transparent;
   border-right: 1px solid var(--border);
   color: var(--vpe-gutter-fg, var(--muted-foreground));
-  margin-right: 12px;
+  margin-right: var(--vpe-gutter-gap, 12px);
   padding-right: 6px;
   user-select: none;
 }
@@ -255,7 +255,7 @@
 .vpe-cm-host .cm-lineNumbers .cm-gutterElement {
   min-width: 24px;
   padding: 0 6px 0 4px;
-  font-size: 11.5px;
+  font-size: var(--vpe-gutter-font-size, 11.5px);
   font-weight: 400;
   opacity: 0.55;
   text-align: right;
@@ -361,8 +361,9 @@
 }
 
 .vpe-cm-active-inline {
-  border: 1.5px dashed var(--vpe-highlight);
-  background: var(--vpe-highlight-soft);
+  border: 1.5px var(--vpe-active-inline-border-style, dashed) var(--vpe-active-inline-border-color, var(--vpe-highlight));
+  background: var(--vpe-active-inline-bg, var(--vpe-highlight-soft));
+  padding: var(--vpe-active-inline-pad-y, 0px) var(--vpe-active-inline-pad-x, 0px);
   border-radius: 4px;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
@@ -389,7 +390,7 @@
 .vpe-cm-host .vpe-cm-trailing-blank {
   display: block;
   width: 100%;
-  height: 1.78em;
+  height: calc(var(--vpe-editor-line-height, 1.78) * 1em);
   margin: 0 !important;
   padding: 0 2px;
   box-sizing: border-box;
@@ -411,7 +412,7 @@
   width: fit-content;
   max-width: 100%;
   margin: 0 !important;
-  padding: 0 0 8px 0;
+  padding: 0 0 var(--vpe-trans-bottom-gap, 8px) 0;
   box-sizing: border-box;
 }
 
@@ -420,13 +421,13 @@
   position: relative;
   display: block;
   max-width: 100%;
-  height: 18px;
-  line-height: 18px;
+  height: calc(var(--vpe-trans-tag-font-size, 11.5px) + 6.5px);
+  line-height: calc(var(--vpe-trans-tag-font-size, 11.5px) + 6.5px);
   margin: 0 !important;
   padding: 0 !important;
   overflow: hidden;
   font-family: "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
-  font-size: 11.5px;
+  font-size: var(--vpe-trans-tag-font-size, 11.5px);
   font-weight: 400;
   color: var(--vpe-trans-text);
   box-sizing: border-box;
@@ -435,8 +436,8 @@
 .vpe-cm-trans-tag {
   position: absolute;
   top: 0;
-  height: 18px;
-  line-height: 18px;
+  height: calc(var(--vpe-trans-tag-font-size, 11.5px) + 6.5px);
+  line-height: calc(var(--vpe-trans-tag-font-size, 11.5px) + 6.5px);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -461,7 +462,7 @@
   border-left: 1.5px solid var(--border);
   background: var(--vpe-trans-bg);
   color: var(--vpe-trans-text);
-  font-size: 12px;
+  font-size: var(--vpe-trans-sentence-font-size, 12px);
   font-weight: 400;
   line-height: 1.5;
   white-space: pre-wrap;

@@ -17,6 +17,7 @@ import {
   Ban,
   Maximize2,
   Minimize2,
+  Star,
 } from "@lucide/vue";
 import { AICopilotController, type DiffPreviewSession } from "@/ai/copilot";
 import type { VpeApiClient } from "@/api/client";
@@ -36,6 +37,7 @@ import {
   MAX_PREVIEW_IMAGES,
   type CustomLLMPreset,
   type EditorAppearanceConfig,
+  type FavoriteItem,
   type LLMPresetId,
   type PublicConfig,
   type TranslationDisplayMode,
@@ -57,7 +59,9 @@ import LeftRail from "./LeftRail.vue";
 import AiCommandDock from "./AiCommandDock.vue";
 import SettingsDrawer from "./SettingsDrawer.vue";
 import PromptAutocomplete from "./PromptAutocomplete.vue";
+import FavoritesManager from "./FavoritesManager.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import { normalizeFavoriteContent } from "@/utils/favoritesSort";
 
 const THEME_STORAGE_KEY = "vpe_modal_theme";
 const VIEWPORT_MARGIN = 8;
@@ -106,15 +110,111 @@ const activeSelection = ref<ActiveSelectionInfo | null>(null);
 const floatingToolbarPos = ref({ x: 0, y: 0, visible: false });
 const autocompleteState = ref<AutocompleteState>({
   open: false,
+  mode: "dict",
   query: "",
   from: 0,
   to: 0,
   items: [],
+  favoriteItems: [],
   activeIndex: 0,
   anchorLeft: 0,
   anchorTop: 0,
   anchorBottom: 0,
 });
+const favorites = ref<FavoriteItem[]>([]);
+const favoritesManagerOpen = ref(false);
+const unfavoriteConfirmOpen = ref(false);
+const pendingUnfavoriteItem = ref<FavoriteItem | null>(null);
+
+const favoritesByNormalizedContent = computed(() => {
+  const map = new Map<string, FavoriteItem>();
+  for (const it of favorites.value) {
+    map.set(normalizeFavoriteContent(it.content), it);
+  }
+  return map;
+});
+
+const activeSelectionFavorite = computed<FavoriteItem | null>(() => {
+  const raw = activeSelection.value?.rawText;
+  if (!raw) return null;
+  const norm = normalizeFavoriteContent(raw);
+  if (!norm) return null;
+  return favoritesByNormalizedContent.value.get(norm) ?? null;
+});
+
+async function loadFavorites() {
+  try {
+    favorites.value = await props.api.listFavorites();
+  } catch {
+    // Non-fatal: keep existing list
+  }
+}
+
+async function onToggleSelectionFavorite() {
+  const raw = activeSelection.value?.rawText;
+  if (!raw) return;
+  const norm = normalizeFavoriteContent(raw);
+  if (!norm) return;
+  const existing = favoritesByNormalizedContent.value.get(norm);
+  if (existing) {
+    pendingUnfavoriteItem.value = existing;
+    unfavoriteConfirmOpen.value = true;
+    return;
+  }
+  try {
+    const res = await props.api.createFavorite({ content: norm, alias: "" });
+    const rest = favorites.value.filter((x) => x.id !== res.item.id);
+    favorites.value = [res.item, ...rest];
+    statusMessage.value = "已添加到收藏夹";
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    statusMessage.value = `收藏失败：${msg}`;
+  }
+}
+
+async function onConfirmUnfavorite() {
+  const target = pendingUnfavoriteItem.value;
+  pendingUnfavoriteItem.value = null;
+  if (!target) return;
+  try {
+    await props.api.deleteFavorite(target.id);
+    favorites.value = favorites.value.filter((x) => x.id !== target.id);
+    statusMessage.value = "已取消收藏";
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    statusMessage.value = `取消收藏失败：${msg}`;
+  }
+}
+
+function onFavoriteUsed(item: FavoriteItem) {
+  const now = Date.now();
+  favorites.value = favorites.value.map((x) =>
+    x.id === item.id ? { ...x, use_count: x.use_count + 1, last_used_at: now } : x
+  );
+  void props.api
+    .recordFavoriteUse(item.id)
+    .then((updated) => {
+      favorites.value = favorites.value.map((x) => (x.id === updated.id ? updated : x));
+    })
+    .catch(() => {
+      // Keep optimistic state
+    });
+}
+
+function onInsertFavoriteFromManager(item: FavoriteItem) {
+  if (!editor) return;
+  const view = editor.view;
+  const sel = view.state.selection.main;
+  const content = item.content;
+  const endsWithPunct = /[.!?。！？,\n]$/.test(content);
+  const insertText = endsWithPunct ? content : `${content}, `;
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: insertText },
+    selection: { anchor: sel.from + insertText.length },
+  });
+  view.focus();
+  onFavoriteUsed(item);
+}
 const aiDockCollapsed = ref(true);
 const activePreset = ref<LLMPresetId>("local_rewrite");
 const activeCustomPreset = ref<CustomLLMPreset | null>(null);
@@ -135,41 +235,121 @@ const effectiveAppearance = computed<Partial<EditorAppearanceConfig> | undefined
 );
 
 const editorColorStyleVars = computed<Record<string, string>>(() => {
-  const palette = effectiveAppearance.value?.colors?.[isDark.value ? "dark" : "light"];
-  if (!palette) return {};
   const vars: Record<string, string> = {};
-  const validHex = (v: string | undefined) =>
-    typeof v === "string" && /^#[0-9a-fA-F]{3,8}$/.test(v.trim()) ? v.trim() : "";
-
-  const editorBg = validHex(palette.editor_bg);
-  if (editorBg) vars["--vpe-editor-bg"] = editorBg;
-
-  const textColor = validHex(palette.text_color);
-  if (textColor) vars["--vpe-editor-fg"] = textColor;
-
-  const transText = validHex(palette.translation_text);
-  if (transText) vars["--vpe-trans-text"] = transText;
-
-  const gutterText = validHex(palette.gutter_text);
-  if (gutterText) vars["--vpe-gutter-fg"] = gutterText;
-
-  const activeGutter = validHex(palette.active_gutter_text);
-  if (activeGutter) vars["--vpe-active-gutter-fg"] = activeGutter;
-
-  const activeLineBorder = validHex(palette.active_line_border);
-  if (activeLineBorder) vars["--vpe-active-line-border"] = activeLineBorder;
-
-  const selectionBg = validHex(palette.selection_bg);
-  if (selectionBg) {
-    vars["--vpe-selection-bg"] = `color-mix(in srgb, ${selectionBg} 42%, transparent)`;
-    vars["--vpe-vscode-selection-bg"] = `color-mix(in srgb, ${selectionBg} 48%, transparent)`;
+  const app = effectiveAppearance.value;
+  const borderStyle = app?.active_inline_border_style;
+  if (borderStyle === "dashed" || borderStyle === "solid" || borderStyle === "none") {
+    vars["--vpe-active-inline-border-style"] = borderStyle;
   }
 
-  const accentColor = validHex(palette.accent_color);
+  if (app?.active_inline_height_mode === "line_height") {
+    vars["--vpe-active-inline-pad-y"] =
+      "max(0px, calc((var(--vpe-editor-line-height, 1.78) - 1.28) * 0.5em - 1.5px))";
+  } else {
+    vars["--vpe-active-inline-pad-y"] = "0px";
+  }
+
+  const validNum = (v: number | undefined, min: number, max: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : null;
+
+  const activeInlinePadX = validNum(app?.active_inline_padding_x, 0, 16);
+  if (activeInlinePadX !== null) vars["--vpe-active-inline-pad-x"] = `${activeInlinePadX}px`;
+
+  const editorFontSize = validNum(app?.editor_font_size, 10, 32);
+  if (editorFontSize !== null) vars["--vpe-editor-font-size"] = `${editorFontSize}px`;
+
+  const editorLineHeight = validNum(app?.editor_line_height, 1.0, 3.0);
+  if (editorLineHeight !== null) vars["--vpe-editor-line-height"] = `${editorLineHeight}`;
+
+  const gutterFontSize = validNum(app?.gutter_font_size, 8, 24);
+  if (gutterFontSize !== null) vars["--vpe-gutter-font-size"] = `${gutterFontSize}px`;
+
+  const transTagFontSize = validNum(app?.trans_tag_font_size, 8, 24);
+  if (transTagFontSize !== null) vars["--vpe-trans-tag-font-size"] = `${transTagFontSize}px`;
+
+  const transSentenceFontSize = validNum(app?.trans_sentence_font_size, 8, 24);
+  if (transSentenceFontSize !== null) {
+    vars["--vpe-trans-sentence-font-size"] = `${transSentenceFontSize}px`;
+  }
+
+  const padTop = validNum(app?.editor_padding_top, 0, 64);
+  if (padTop !== null) vars["--vpe-editor-padding-top"] = `${padTop}px`;
+
+  const padRight = validNum(app?.editor_padding_right, 0, 64);
+  if (padRight !== null) vars["--vpe-editor-padding-right"] = `${padRight}px`;
+
+  const padLeft = validNum(app?.editor_padding_left, 0, 64);
+  if (padLeft !== null) vars["--vpe-editor-padding-left"] = `${padLeft}px`;
+
+  const gutterGap = validNum(app?.gutter_gap, 0, 40);
+  if (gutterGap !== null) vars["--vpe-gutter-gap"] = `${gutterGap}px`;
+
+  const transBottomGap = validNum(app?.trans_bottom_gap, 0, 32);
+  if (transBottomGap !== null) vars["--vpe-trans-bottom-gap"] = `${transBottomGap}px`;
+
+  const palette = app?.colors?.[isDark.value ? "dark" : "light"];
+  if (!palette) return vars;
+  const validColor = (v: string | undefined) => {
+    if (typeof v !== "string") return "";
+    const s = v.trim();
+    if (s.toLowerCase() === "transparent") return "transparent";
+    if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)) return s;
+    if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(\s*,\s*(0|1|0?\.\d+))?\s*\)$/i.test(s)) {
+      return s;
+    }
+    return "";
+  };
+  const hasExplicitAlpha = (c: string) =>
+    c.toLowerCase() === "transparent" ||
+    c.toLowerCase().startsWith("rgba(") ||
+    (c.startsWith("#") && (c.length === 5 || c.length === 9));
+
+  const editorBg = validColor(palette.editor_bg);
+  if (editorBg) vars["--vpe-editor-bg"] = editorBg;
+
+  const textColor = validColor(palette.text_color);
+  if (textColor) vars["--vpe-editor-fg"] = textColor;
+
+  const transText = validColor(palette.translation_text);
+  if (transText) vars["--vpe-trans-text"] = transText;
+
+  const gutterText = validColor(palette.gutter_text);
+  if (gutterText) vars["--vpe-gutter-fg"] = gutterText;
+
+  const activeGutter = validColor(palette.active_gutter_text);
+  if (activeGutter) vars["--vpe-active-gutter-fg"] = activeGutter;
+
+  const activeLineBorder = validColor(palette.active_line_border);
+  if (activeLineBorder) vars["--vpe-active-line-border"] = activeLineBorder;
+
+  const selectionBg = validColor(palette.selection_bg);
+  if (selectionBg) {
+    if (hasExplicitAlpha(selectionBg)) {
+      vars["--vpe-selection-bg"] = selectionBg;
+      vars["--vpe-vscode-selection-bg"] = selectionBg;
+    } else {
+      vars["--vpe-selection-bg"] = `color-mix(in srgb, ${selectionBg} 42%, transparent)`;
+      vars["--vpe-vscode-selection-bg"] = `color-mix(in srgb, ${selectionBg} 48%, transparent)`;
+    }
+  }
+
+  const accentColor = validColor(palette.accent_color);
   if (accentColor) {
     vars["--vpe-highlight"] = accentColor;
     vars["--vpe-highlight-soft"] = `color-mix(in srgb, ${accentColor} 10%, transparent)`;
     vars["--vpe-caret-color"] = accentColor;
+  }
+
+  const activeInlineBorder = validColor(palette.active_inline_border);
+  if (activeInlineBorder) {
+    vars["--vpe-active-inline-border-color"] = activeInlineBorder;
+  }
+
+  const activeInlineBg = validColor(palette.active_inline_bg);
+  if (activeInlineBg) {
+    vars["--vpe-active-inline-bg"] = hasExplicitAlpha(activeInlineBg)
+      ? activeInlineBg
+      : `color-mix(in srgb, ${activeInlineBg} 24%, transparent)`;
   }
 
   return vars;
@@ -178,12 +358,18 @@ const editorColorStyleVars = computed<Record<string, string>>(() => {
 function onPreviewAppearance(next: EditorAppearanceConfig) {
   previewAppearance.value = next;
   editor?.setAppearance(next);
+  window.requestAnimationFrame(() => {
+    editor?.view.requestMeasure();
+  });
 }
 
 watch(settingsOpen, (open) => {
   if (!open && previewAppearance.value) {
     previewAppearance.value = null;
     editor?.setAppearance(config.value.editor_appearance);
+    window.requestAnimationFrame(() => {
+      editor?.view.requestMeasure();
+    });
   }
 });
 
@@ -234,12 +420,7 @@ function setTranslationMode(mode: TranslationDisplayMode) {
 }
 
 function onRefreshTranslation() {
-  if (!editor) return;
-  if (transMode.value === "off") {
-    transMode.value = "interleaved";
-    props.onTranslationModeChange?.("interleaved");
-    translation?.setMode("interleaved");
-  }
+  if (!editor || transMode.value === "off") return;
   statusMessage.value = "正在刷新翻译...";
   void translation?.translateOnCommit(parsePromptCst(editor.getText(), dictKeysRef.value), true);
 }
@@ -374,14 +555,14 @@ function onHeaderMouseDown(e: MouseEvent) {
   const onMove = (ev: MouseEvent) => {
     el.style.left = `${startLeft + (ev.clientX - startX)}px`;
     el.style.top = `${startTop + (ev.clientY - startY)}px`;
-    updateFloatingToolbarPos();
+    updateFloatingToolbarPos(true);
   };
   const onUp = () => {
     window.removeEventListener("mousemove", onMove);
     window.removeEventListener("mouseup", onUp);
     clampShellToViewport();
     emitCurrentBounds();
-    updateFloatingToolbarPos();
+    updateFloatingToolbarPos(true);
   };
   window.addEventListener("mousemove", onMove);
   window.addEventListener("mouseup", onUp);
@@ -410,14 +591,14 @@ function onResizeMouseDown(e: MouseEvent) {
     const nextH = Math.max(MIN_SHELL_HEIGHT, startH + (ev.clientY - startY));
     el.style.width = `${nextW}px`;
     el.style.height = `${nextH}px`;
-    updateFloatingToolbarPos();
+    updateFloatingToolbarPos(true);
   };
   const onUp = () => {
     window.removeEventListener("mousemove", onMove);
     window.removeEventListener("mouseup", onUp);
     clampShellToViewport();
     emitCurrentBounds();
-    updateFloatingToolbarPos();
+    updateFloatingToolbarPos(true);
   };
   window.addEventListener("mousemove", onMove);
   window.addEventListener("mouseup", onUp);
@@ -767,13 +948,21 @@ function setDictKeys(keys: Set<string>) {
   }
 }
 
-defineExpose({ setDictKeys, setPreviewCollection, emitCurrentBounds });
+function setConfig(next: PublicConfig) {
+  config.value = next;
+  editor?.setAppearance(next.editor_appearance);
+}
+
+defineExpose({ setDictKeys, setPreviewCollection, setConfig, emitCurrentBounds });
 
 let toolbarPosRaf: number | null = null;
 
-function updateFloatingToolbarPos() {
+function updateFloatingToolbarPos(force = false) {
   if (!activeSelection.value || !editor) {
     floatingToolbarPos.value = { x: 0, y: 0, visible: false };
+    return;
+  }
+  if (!force && floatingToolbarPos.value.visible) {
     return;
   }
   const anchor = editor.getActiveRangeAnchor();
@@ -836,7 +1025,7 @@ const windowResizeHandler = () => {
 };
 
 const editorScrollHandler = () => {
-  updateFloatingToolbarPos();
+  updateFloatingToolbarPos(true);
   editor?.refreshAutocompleteAnchor();
 };
 
@@ -853,6 +1042,7 @@ onMounted(() => {
 
   translation = new TranslationController(props.api, (state) => renderTranslation(state));
   translation.setMode(transMode.value);
+  void loadFavorites();
 
   if (cmHostEl.value) {
     editor = new VisualPromptCmEditor({
@@ -864,6 +1054,9 @@ onMounted(() => {
       appearance: config.value.editor_appearance,
       getReplaceUnderscore: () => config.value.replace_underscore_with_space,
       getAutoSpaceAfterComma: () => config.value.auto_space_after_comma ?? true,
+      getFavorites: () => favorites.value,
+      getFavoritesConfig: () => config.value.favorites,
+      onFavoriteUsed: (item) => onFavoriteUsed(item),
       isInternalToolbarElement: (el) =>
         Boolean(
           el instanceof Node &&
@@ -1051,15 +1244,28 @@ onBeforeUnmount(() => {
             <Button
               variant="ghost"
               size="icon"
-              title="立即刷新翻译（翻译未知词与自然语言句子）"
+              :disabled="transMode === 'off'"
+              :title="
+                transMode === 'off'
+                  ? '当前已关闭翻译'
+                  : '立即刷新翻译（翻译未知词与自然语言句子）'
+              "
               @click="onRefreshTranslation"
             >
               <RefreshCw />
             </Button>
           </div>
 
-          <!-- Right: AI Dock, Theme, Settings, Close -->
+          <!-- Right: Favorites, AI Dock, Theme, Settings, Close -->
           <div class="flex items-center gap-1">
+            <Button
+              :variant="favoritesManagerOpen ? 'secondary' : 'ghost'"
+              size="icon"
+              title="收藏夹管理（编辑器空白处输入 / 快捷调用）"
+              @click="favoritesManagerOpen = true"
+            >
+              <Star class="size-4" />
+            </Button>
             <Button
               :variant="aiDockCollapsed ? 'ghost' : 'secondary'"
               size="icon"
@@ -1171,6 +1377,29 @@ onBeforeUnmount(() => {
                     <Minimize2 />
                   </Button>
                 </SimpleTooltip>
+
+                <div class="w-px h-4 bg-border mx-0.5" />
+
+                <SimpleTooltip
+                  :text="activeSelectionFavorite ? '已收藏（点击取消收藏）' : '收藏此片段'"
+                  :dark="isDark"
+                  side="top"
+                >
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    @click="onToggleSelectionFavorite"
+                  >
+                    <Star
+                      :class="[
+                        'size-4 transition-colors',
+                        activeSelectionFavorite
+                          ? 'text-amber-500 fill-amber-500'
+                          : 'text-muted-foreground',
+                      ]"
+                    />
+                  </Button>
+                </SimpleTooltip>
               </div>
             </div>
           </Teleport>
@@ -1180,7 +1409,9 @@ onBeforeUnmount(() => {
             :state="autocompleteState"
             :is-dark="isDark"
             :replace-underscore="config.replace_underscore_with_space"
+            :get-favorite-image-url="(id, w) => api.getFavoriteImageUrl(id, w)"
             @select="editor?.applyAutocompleteItem($event)"
+            @select-favorite="editor?.applyFavoriteItem($event)"
             @hover="editor?.setAutocompleteActiveIndex($event)"
           />
         </div>
@@ -1253,6 +1484,27 @@ onBeforeUnmount(() => {
       :is-dark="isDark"
       @confirm="onConfirmSplitSentencesPerLine"
       @cancel="onCancelSplitSentencesPerLine"
+    />
+
+    <ConfirmDialog
+      v-model:open="unfavoriteConfirmOpen"
+      title="是否取消收藏？"
+      description="取消后将从收藏夹中移除该片段及其独占的预览图。"
+      confirm-text="取消收藏"
+      cancel-text="保留"
+      :destructive="true"
+      :is-dark="isDark"
+      @confirm="onConfirmUnfavorite"
+    />
+
+    <FavoritesManager
+      v-model:open="favoritesManagerOpen"
+      :is-dark="isDark"
+      :api="api"
+      :favorites="favorites"
+      :favorites-config="config.favorites"
+      @favorites-changed="favorites = $event"
+      @insert-favorite="onInsertFavoriteFromManager"
     />
   </div>
 </template>

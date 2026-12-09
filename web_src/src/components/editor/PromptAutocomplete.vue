@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
+import { Star } from "@lucide/vue";
 import type { AutocompleteState } from "@/editor/cmEditor";
-import type { DictSearchItem } from "@/types";
+import type { DictSearchItem, FavoriteItem } from "@/types";
 import Badge from "@/components/ui/badge/Badge.vue";
 
 interface HighlightSegment {
@@ -13,12 +14,20 @@ const props = defineProps<{
   state: AutocompleteState;
   isDark: boolean;
   replaceUnderscore: boolean;
+  getFavoriteImageUrl?: (imageId: string, width?: number) => string;
 }>();
 
 const emit = defineEmits<{
   (e: "select", item: DictSearchItem): void;
+  (e: "select-favorite", item: FavoriteItem): void;
   (e: "hover", index: number): void;
 }>();
+
+const hasItems = computed(() =>
+  props.state.mode === "favorites"
+    ? props.state.favoriteItems.length > 0
+    : props.state.items.length > 0
+);
 
 const listEl = ref<HTMLDivElement | null>(null);
 
@@ -149,16 +158,118 @@ watch(
 <template>
   <Teleport to="body">
     <div
-      v-if="state.open && state.items.length > 0"
+      v-if="state.open && hasItems"
       data-vpe-autocomplete
       role="listbox"
       :style="menuPosition"
       :class="[
-        'vpe-root fixed z-[10065] w-[368px] max-w-[calc(100vw-16px)] rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden select-none',
+        'vpe-root fixed z-[10065] w-[396px] max-w-[calc(100vw-16px)] rounded-lg border border-border bg-popover text-popover-foreground shadow-lg overflow-hidden select-none',
         isDark && 'dark',
       ]"
       @mousedown.prevent
     >
+      <!-- Favorites Mode -->
+      <template v-if="state.mode === 'favorites'">
+        <div ref="listEl" class="max-h-[264px] overflow-y-auto p-1 flex flex-col gap-0.5">
+          <button
+            v-for="(entry, idx) in state.favoriteItems"
+            :key="entry.item.id"
+            type="button"
+            role="option"
+            :data-ac-index="idx"
+            :aria-selected="idx === state.activeIndex"
+            :class="[
+              'w-full px-2 py-1.5 rounded-md text-left flex items-center gap-2 transition-colors cursor-pointer border-0 outline-none',
+              idx === state.activeIndex
+                ? 'bg-accent text-accent-foreground'
+                : 'bg-transparent text-popover-foreground hover:bg-accent/60 hover:text-accent-foreground',
+            ]"
+            @mouseenter="emit('hover', idx)"
+            @click="emit('select-favorite', entry.item)"
+          >
+            <img
+              v-if="entry.item.preview_image_ids.length > 0 && getFavoriteImageUrl"
+              :src="getFavoriteImageUrl(entry.item.preview_image_ids[0], 96)"
+              alt=""
+              class="size-8 rounded object-cover shrink-0 border border-border bg-muted"
+            />
+            <div class="min-w-0 flex-1 flex flex-col gap-0.5">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span
+                  v-if="entry.item.alias"
+                  class="text-[12px] font-semibold truncate shrink-0 max-w-[45%]"
+                >
+                  <template
+                    v-for="(seg, sIdx) in splitHighlightSegments(entry.item.alias, state.query)"
+                    :key="sIdx"
+                  >
+                    <mark
+                      v-if="seg.match"
+                      class="bg-[var(--vpe-highlight-soft)] text-[var(--vpe-highlight)] font-semibold rounded-[2px] px-[1px]"
+                    >{{ seg.text }}</mark>
+                    <span v-else>{{ seg.text }}</span>
+                  </template>
+                </span>
+                <span class="font-mono text-[12px] leading-snug truncate min-w-0 flex-1 opacity-90">
+                  <template
+                    v-for="(seg, sIdx) in splitHighlightSegments(entry.item.content, state.query)"
+                    :key="sIdx"
+                  >
+                    <mark
+                      v-if="seg.match"
+                      class="bg-[var(--vpe-highlight-soft)] text-[var(--vpe-highlight)] font-semibold rounded-[2px] px-[1px]"
+                    >{{ seg.text }}</mark>
+                    <span v-else>{{ seg.text }}</span>
+                  </template>
+                </span>
+              </div>
+              <span
+                v-if="entry.item.note"
+                class="text-[11px] text-muted-foreground truncate"
+                :title="entry.item.note"
+              >
+                {{ entry.item.note }}
+              </span>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <Badge
+                v-if="entry.badge === 'recent_used'"
+                variant="secondary"
+                class="text-[10px] px-1.5 py-0 h-4 shrink-0"
+              >
+                最近使用
+              </Badge>
+              <Badge
+                v-else-if="entry.badge === 'recent_added'"
+                variant="secondary"
+                class="text-[10px] px-1.5 py-0 h-4 shrink-0"
+              >
+                最新收藏
+              </Badge>
+              <Badge
+                v-if="entry.item.use_count > 0"
+                variant="secondary"
+                class="text-[10px] px-1.5 py-0 h-4 font-mono shrink-0 opacity-80"
+              >
+                ×{{ entry.item.use_count }}
+              </Badge>
+            </div>
+          </button>
+        </div>
+
+        <div
+          class="px-2.5 py-1 border-t border-border bg-muted/40 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground"
+        >
+          <span class="flex items-center gap-1 truncate">
+            <Star class="size-3 text-amber-500 fill-amber-500 shrink-0" />
+            <span>{{ state.query ? `收藏夹匹配 “${state.query}”` : "收藏夹快捷插入" }}</span>
+          </span>
+          <span class="shrink-0">↑↓ 选择 · Tab 补全 · Esc 关闭</span>
+        </div>
+      </template>
+
+      <!-- Dict Mode -->
+      <template v-else>
       <div ref="listEl" class="max-h-[252px] overflow-y-auto p-1 flex flex-col gap-0.5">
         <button
           v-for="(item, idx) in state.items"
@@ -223,6 +334,7 @@ watch(
         <span class="truncate">匹配 “{{ state.query }}”</span>
         <span class="shrink-0">↑↓ 选择 · Tab 补全 · Esc 关闭</span>
       </div>
+      </template>
     </div>
   </Teleport>
 </template>
