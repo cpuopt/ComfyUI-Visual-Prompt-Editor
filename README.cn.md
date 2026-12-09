@@ -9,37 +9,90 @@
 </p>
 
 <p align="center">
-  <img src="./docs/images/modal-editor.png" alt="Visual Prompt Editor 主编辑弹窗" width="960" />
+  <img src="./docs/images/feature-tour-dark/02-editor-translation.png" alt="提示词编辑器与交错翻译" width="960" />
 </p>
 
 ---
 
 ## 界面预览
 
-### ComfyUI 节点外观（`Visual Prompt Editor`）
+以下截图使用演示参考图、提示词、收藏、译文和 AI 回复，展示编辑器的浅色与深色主题。
 
-<p align="center">
-  <img src="./docs/images/node-card.png" alt="Visual Prompt Editor 节点外观" width="440" />
-</p>
+### ComfyUI 节点卡片
 
-- 单节点支持最多 **8 张参考图**（粘贴、拖拽、本地上传或链接导入），支持缩略图切换与灯箱大图查看。
-- 参考图元数据独立保存，更换预览图不会触发 ComfyUI 重新采样缓存失效。
+单节点支持最多 **8 张参考图**，提供缩略图切换与提示词输入。更换参考图不会使 ComfyUI 执行缓存失效。
 
-### 本地 Danbooru 词典自动补全
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| <img src="./docs/images/feature-tour/01-node-card.png" alt="ComfyUI 节点卡片 — 浅色模式" width="460" /> | <img src="./docs/images/feature-tour-dark/01-node-card.png" alt="ComfyUI 节点卡片 — 深色模式" width="460" /> |
 
-<p align="center">
-  <img src="./docs/images/modal-autocomplete.png" alt="Danbooru 词典自动补全" width="900" />
-</p>
+### 提示词编辑与同步翻译
 
-- 支持多词标签、中英文匹配高亮与热度标记，按 `Tab` 或单击插入后自动追加 `, `（按 `Enter` 正常换行）。
+混排标签与自然语言，调节权重，通过 `/* ... */` 临时禁用片段，并在原文下方阅读译文。
 
-### VS Code 风格外观设置与 AI 助手
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| <img src="./docs/images/feature-tour/02-editor-translation.png" alt="提示词编辑与同步翻译 — 浅色模式" width="460" /> | <img src="./docs/images/feature-tour-dark/02-editor-translation.png" alt="提示词编辑与同步翻译 — 深色模式" width="460" /> |
 
-<p align="center">
-  <img src="./docs/images/modal-settings-ai.png" alt="VS Code 外观设置与 AI 助手面板" width="900" />
-</p>
+### 多参考图画廊
 
-- 在「**设置 → 外观**」中为每一项 VS Code 风格视觉特性（当前行上下微边框、当前行号高亮、左侧行号、自动换行、括号配对高亮、选中同词高亮、滚动条/选区/光标样式）提供独立开关，并支持浅色 / 深色主题独立自定义编辑器颜色，底部可随时展开多模态 **AI 辅助编辑**面板。
+打开高清原图，通过左右箭头或底部缩略图切换参考图。
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| <img src="./docs/images/feature-tour/03-reference-gallery.png" alt="多参考图画廊 — 浅色模式" width="460" /> | <img src="./docs/images/feature-tour-dark/03-reference-gallery.png" alt="多参考图画廊 — 深色模式" width="460" /> |
+
+### Danbooru 标签补全
+
+支持中英文匹配、高亮和热度标记，按 `Tab` 或单击插入标签并追加 `, `。
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| <img src="./docs/images/feature-tour/04-tag-autocomplete.png" alt="Danbooru 标签补全 — 浅色模式" width="460" /> | <img src="./docs/images/feature-tour-dark/04-tag-autocomplete.png" alt="Danbooru 标签补全 — 深色模式" width="460" /> |
+
+### 收藏夹快捷插入
+
+在空白位置输入 `/`，搜索并插入已保存的提示词片段。
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| <img src="./docs/images/feature-tour/05-favorites-autocomplete.png" alt="收藏夹快捷插入 — 浅色模式" width="460" /> | <img src="./docs/images/feature-tour-dark/05-favorites-autocomplete.png" alt="收藏夹快捷插入 — 深色模式" width="460" /> |
+
+### 收藏夹管理
+
+管理收藏内容、别名、备注、预览图与使用记录。
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| <img src="./docs/images/feature-tour/06-favorites-manager.png" alt="收藏夹管理 — 浅色模式" width="460" /> | <img src="./docs/images/feature-tour-dark/06-favorites-manager.png" alt="收藏夹管理 — 深色模式" width="460" /> |
+
+### AI 辅助与 Diff 预览
+
+改写选中内容或根据参考图反推提示词，在应用前查看差异。
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| <img src="./docs/images/feature-tour/07-ai-diff.png" alt="AI 辅助与 Diff 预览 — 浅色模式" width="460" /> | <img src="./docs/images/feature-tour-dark/07-ai-diff.png" alt="AI 辅助与 Diff 预览 — 深色模式" width="460" /> |
+
+### 外观设置
+
+调整行号、换行、当前行高亮、编辑器颜色、文字尺寸和间距。
+
+| 浅色模式 | 深色模式 |
+| --- | --- |
+| <img src="./docs/images/feature-tour/08-appearance-settings.png" alt="外观设置 — 浅色模式" width="460" /> | <img src="./docs/images/feature-tour-dark/08-appearance-settings.png" alt="外观设置 — 深色模式" width="460" /> |
+
+## 自定义编辑器样式
+
+打开「**设置 → 外观**」即可自定义编辑器。以「**编辑态区域边框样式**」为例，可以选择「**虚线**」「**实线**」或「**无边框**」，还可让边框高度适应文字或与行高一致。
+
+在「**编辑器颜色配置**」中选择「**浅色主题**」或「**深色主题**」，再调整「**编辑态区域边框色**」和「**编辑态区域背景色**」。两种主题独立保存颜色。使用「**无边框**」时，可搭配明显的背景色及透明度，让当前编辑范围更容易辨认。调整会实时预览，点击「**保存设置**」后保留。
+
+下图从上到下依次为虚线、实线，以及隐藏边框并使用蓝色背景。
+
+![深色模式下编辑态虚线、实线与无边框背景对照](./docs/images/feature-tour-dark/10-editing-styles-comparison.png)
+
+完整截图 · [虚线边框](./docs/images/feature-tour-dark/09-editing-dashed.png) · [实线边框](./docs/images/feature-tour-dark/09-editing-solid.png) · [隐藏边框与蓝色背景](./docs/images/feature-tour-dark/09-editing-hidden.png)
 
 ---
 
@@ -82,6 +135,8 @@
 3. 重启 ComfyUI，在节点菜单中搜索 **Visual Prompt Editor**（分类：`Visual Prompt Editor`）。
 
 > 仓库已附带预构建的前端产物 `web/dist/`，日常使用无需安装 Node.js。
+
+插件跟随 ComfyUI「设置 → Comfy → 语言」的选择，内置简体中文和英文。升级插件后需重启 ComfyUI，以加载节点翻译。
 
 ---
 

@@ -1,12 +1,16 @@
 import "./styles.css";
 import { ComfyHostAdapter } from "./host/adapter";
+import { setLocale } from "./i18n";
 
 const EXTENSION_NAME = "ComfyUI.VisualPromptEditor";
 const TARGET_NODE_NAME = "VisualPromptEditorNode";
 
 interface ComfyAppLike {
+  extensionManager?: { setting?: { get(id: string): unknown } };
+  ui?: { settings?: EventTarget & { getSettingValue?(id: string): unknown } };
   registerExtension: (ext: {
     name: string;
+    setup?: () => void;
     beforeRegisterNodeDef?: (
       nodeType: { prototype: { onNodeCreated?: () => void } },
       nodeData: { name: string }
@@ -53,12 +57,30 @@ void (async () => {
     return;
   }
   const adapter = new ComfyHostAdapter();
+  const root = document.documentElement;
+  const legacySettings = app.ui?.settings;
+  const syncLocale = () => setLocale(
+    app.extensionManager?.setting?.get("Comfy.Locale") ??
+    legacySettings?.getSettingValue?.("Comfy.Locale") ??
+    root.lang
+  );
   app.registerExtension({
     name: EXTENSION_NAME,
+    setup() {
+      syncLocale();
+      // Current ComfyUI publishes the active locale on <html>. Older frontends
+      // expose the locale change through the legacy settings event.
+      new MutationObserver(() => setLocale(root.lang)).observe(root, {
+        attributes: true,
+        attributeFilter: ["lang"],
+      });
+      legacySettings?.addEventListener?.("Comfy.Locale.change", syncLocale);
+    },
     beforeRegisterNodeDef(nodeType, nodeData) {
       if (nodeData.name !== TARGET_NODE_NAME) {
         return;
       }
+      syncLocale();
       const origOnNodeCreated = nodeType.prototype.onNodeCreated;
       nodeType.prototype.onNodeCreated = function onNodeCreated(this: unknown) {
         const result = origOnNodeCreated?.apply(this);

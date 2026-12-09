@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "@/i18n";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Undo2,
@@ -91,7 +92,7 @@ const previewCollectionRef = ref<VpePreviewCollection>(
   normalizePreviewCollection(props.previewCollection.items, props.previewCollection.active_index)
 );
 const dictKeysRef = ref<Set<string>>(props.dictKeys);
-const statusMessage = ref("就绪");
+const statusMessage = ref(t('ready'));
 const isDark = ref(false);
 try {
   isDark.value = localStorage.getItem(THEME_STORAGE_KEY) === "dark";
@@ -165,10 +166,10 @@ async function onToggleSelectionFavorite() {
     const res = await props.api.createFavorite({ content: norm, alias: "" });
     const rest = favorites.value.filter((x) => x.id !== res.item.id);
     favorites.value = [res.item, ...rest];
-    statusMessage.value = "已添加到收藏夹";
+    statusMessage.value = t('added_to_favorites');
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    statusMessage.value = `收藏失败：${msg}`;
+    statusMessage.value = t('could_not_add_favorite', msg);
   }
 }
 
@@ -179,10 +180,10 @@ async function onConfirmUnfavorite() {
   try {
     await props.api.deleteFavorite(target.id);
     favorites.value = favorites.value.filter((x) => x.id !== target.id);
-    statusMessage.value = "已取消收藏";
+    statusMessage.value = t('removed_from_favorites');
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    statusMessage.value = `取消收藏失败：${msg}`;
+    statusMessage.value = t('could_not_remove_favorite', msg);
   }
 }
 
@@ -421,7 +422,7 @@ function setTranslationMode(mode: TranslationDisplayMode) {
 
 function onRefreshTranslation() {
   if (!editor || transMode.value === "off") return;
-  statusMessage.value = "正在刷新翻译...";
+  statusMessage.value = t('refreshing_translation');
   void translation?.translateOnCommit(parsePromptCst(editor.getText(), dictKeysRef.value), true);
 }
 
@@ -446,7 +447,7 @@ function onFormatAndTranslate() {
   const formatted = formatPromptText(editor.getText(), dictKeysRef.value, {
     autoSpaceAfterComma: config.value.auto_space_after_comma ?? true,
   });
-  applyFormattedTextAndTranslate(formatted, "已整理格式并刷新翻译...");
+  applyFormattedTextAndTranslate(formatted, t('formatted_prompt_and_refreshing_translation'));
 }
 
 function onConfirmSplitSentencesPerLine() {
@@ -458,7 +459,7 @@ function onConfirmSplitSentencesPerLine() {
       autoSpaceAfterComma: config.value.auto_space_after_comma ?? true,
     }
   );
-  applyFormattedTextAndTranslate(formatted, "已将自然语言格式化为每句独占一行并刷新翻译...");
+  applyFormattedTextAndTranslate(formatted, t('split_prose_into_one_sentence_per_line'));
   editor.view.focus();
 }
 
@@ -474,13 +475,13 @@ function renderTranslation(state: TranslationViewState) {
   }
 
   translationError.value = state.error
-    ? `外部翻译提示（词典译文已保留）：${state.error}`
+    ? t('external_translation_notice_dictionary_results_kept', state.error)
     : null;
 
   if (state.mode === "interleaved") {
     editor?.setInterleavedSpanTranslations(state.spanEntries);
     if (!state.loading && !state.error && !llmLoading.value) {
-      statusMessage.value = "就绪";
+      statusMessage.value = t('ready');
     }
     return;
   }
@@ -491,7 +492,7 @@ function renderTranslation(state: TranslationViewState) {
     .join("\n");
   editor?.setBlockTranslation(fullText);
   if (!state.loading && !state.error && !llmLoading.value) {
-    statusMessage.value = "就绪";
+    statusMessage.value = t('ready');
   }
 }
 
@@ -649,13 +650,13 @@ function onLoadCustomPreset(preset: CustomLLMPreset) {
   if (preset.instruction) {
     instruction.value = preset.instruction;
   }
-  statusMessage.value = `已加载预设：${preset.name}`;
+  statusMessage.value = t('loaded_preset', preset.name);
   aiDockRef.value?.focusInput();
 }
 
 function onClearCustomPreset() {
   activeCustomPreset.value = null;
-  statusMessage.value = "已恢复默认系统提示词";
+  statusMessage.value = t('restored_default_system_prompt');
 }
 
 function blobToDataUri(blob: Blob): Promise<string> {
@@ -678,7 +679,7 @@ async function onAttachVisionFile(file: Blob, sourceLabel: string) {
     }
     statusMessage.value = sourceLabel;
   } catch {
-    statusMessage.value = "读取图片失败";
+    statusMessage.value = t('could_not_read_image');
   }
 }
 
@@ -700,7 +701,7 @@ function onCancelLlm() {
   copilot.cancel();
   llmLoading.value = false;
   fsm.exitDiffPreview();
-  statusMessage.value = "已取消 LLM 调用";
+  statusMessage.value = t('model_request_canceled');
 }
 
 async function onRunLlm() {
@@ -710,7 +711,7 @@ async function onRunLlm() {
   const instr = instruction.value.trim();
 
   if (presetId === "local_rewrite" && !instr && !selectedText.trim() && !editor.getText().trim()) {
-    statusMessage.value = "请先输入提示词内容或修改要求";
+    statusMessage.value = t('enter_a_prompt_or_instructions_first');
     aiDockRef.value?.focusInput();
     return;
   }
@@ -721,12 +722,12 @@ async function onRunLlm() {
     if (useNodePreview.value) {
       nodeAssetHash = getActivePreviewItem(previewCollectionRef.value)?.asset_hash ?? null;
       if (!nodeAssetHash) {
-        statusMessage.value = "当前节点未设置参考图，请先设置或取消勾选并单独上传图片";
+        statusMessage.value = t('add_a_node_reference_image_or_turn');
         return;
       }
       copilot.setTempImage(null);
     } else if (!savedTemp) {
-      statusMessage.value = "请先点击「上传图片」选择反推图片，或勾选「使用节点参考图」";
+      statusMessage.value = t('upload_an_image_or_enable_use_node');
       return;
     }
   } else {
@@ -735,8 +736,8 @@ async function onRunLlm() {
 
   const seq = ++llmRequestSeq;
   llmLoading.value = true;
-  const modeLabel = presetId === "image_reverse_infer" ? "反推" : "修改";
-  statusMessage.value = `正在调用 LLM（${modeLabel}）...`;
+  const modeLabel = presetId === "image_reverse_infer" ? t('reverse_prompt') : t('edit');
+  statusMessage.value = t('calling_model', modeLabel);
   try {
     fsm.enterDiffPreview();
     const session = await copilot.runPreset({
@@ -753,14 +754,14 @@ async function onRunLlm() {
     });
     if (seq !== llmRequestSeq) return;
     activeDiff.value = session;
-    statusMessage.value = "AI 生成完成，请确认 Diff";
+    statusMessage.value = t('ai_response_ready_for_review');
   } catch (err: unknown) {
     if (seq !== llmRequestSeq) return;
     fsm.exitDiffPreview();
     if (isAbortError(err)) {
-      statusMessage.value = "已取消 LLM 调用";
+      statusMessage.value = t('model_request_canceled');
     } else {
-      statusMessage.value = err instanceof Error ? `LLM 错误：${err.message}` : "LLM 请求失败";
+      statusMessage.value = err instanceof Error ? t('model_error', err.message) : t('model_request_failed');
     }
   } finally {
     copilot.setTempImage(savedTemp);
@@ -773,7 +774,7 @@ async function onRunLlm() {
 function onDiscardDiff() {
   activeDiff.value = null;
   fsm.exitDiffPreview();
-  statusMessage.value = "已丢弃 AI 变更";
+  statusMessage.value = t('discarded_ai_changes');
 }
 
 function onApplyDiff() {
@@ -782,7 +783,7 @@ function onApplyDiff() {
   editor.replaceDocSilently(merged);
   fsm.exitDiffPreview(merged);
   activeDiff.value = null;
-  statusMessage.value = "已应用 AI 变更（记为 1 条原子撤销）";
+  statusMessage.value = t('applied_ai_changes_as_one_undo_step');
 }
 
 function onConfigUpdated(updated: PublicConfig) {
@@ -815,10 +816,10 @@ function onSelectNodePreview(index: number) {
 async function onUploadNodePreviewFile(file: Blob, mode: "append" | "replace") {
   const cur = previewCollectionRef.value;
   if (mode === "append" && cur.items.length >= MAX_PREVIEW_IMAGES) {
-    statusMessage.value = `最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`;
+    statusMessage.value = t('up_to_reference_images_are_supported', MAX_PREVIEW_IMAGES);
     return;
   }
-  statusMessage.value = "正在上传参考图...";
+  statusMessage.value = t('uploading_reference_image');
   try {
     const uploaded = await props.api.uploadImageBlob(
       file,
@@ -835,14 +836,14 @@ async function onUploadNodePreviewFile(file: Blob, mode: "append" | "replace") {
       const nextItems = [...cur.items];
       nextItems[idx] = { ...newItem, id: cur.items[idx].id };
       commitPreviewCollection({ items: nextItems, active_index: idx });
-      statusMessage.value = "已替换当前参考图";
+      statusMessage.value = t('replaced_reference_image');
     } else {
       const nextItems = [...cur.items, newItem];
       commitPreviewCollection({ items: nextItems, active_index: nextItems.length - 1 });
-      statusMessage.value = `已追加参考图（共 ${nextItems.length} 张）`;
+      statusMessage.value = t('added_reference_image_total', nextItems.length);
     }
   } catch (err: unknown) {
-    statusMessage.value = err instanceof Error ? `上传参考图失败：${err.message}` : "上传参考图失败";
+    statusMessage.value = err instanceof Error ? t('could_not_upload_reference_image', err.message) : t('could_not_upload_reference_image_57');
   }
 }
 
@@ -873,10 +874,10 @@ async function onPasteNodePreview(e: ClipboardEvent) {
     e.stopPropagation();
     const cur = previewCollectionRef.value;
     if (cur.items.length >= MAX_PREVIEW_IMAGES) {
-      statusMessage.value = `最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`;
+      statusMessage.value = t('up_to_reference_images_are_supported', MAX_PREVIEW_IMAGES);
       return;
     }
-    statusMessage.value = "正在获取粘贴的参考图...";
+    statusMessage.value = t('retrieving_pasted_reference_image');
     try {
       const cached = await props.api.cacheImageUrl(url, config.value.embed_base64_in_workflow);
       const newItem: VpePreviewItem = {
@@ -887,9 +888,9 @@ async function onPasteNodePreview(e: ClipboardEvent) {
       };
       const nextItems = [...cur.items, newItem];
       commitPreviewCollection({ items: nextItems, active_index: nextItems.length - 1 });
-      statusMessage.value = `已追加参考图（共 ${nextItems.length} 张）`;
+      statusMessage.value = t('added_reference_image_total', nextItems.length);
     } catch (err: unknown) {
-      statusMessage.value = err instanceof Error ? `获取参考图失败：${err.message}` : "获取参考图失败";
+      statusMessage.value = err instanceof Error ? t('could_not_retrieve_reference_image', err.message) : t('could_not_retrieve_reference_image_60');
     }
   }
 }
@@ -907,12 +908,12 @@ function onRemoveNodePreview(index: number) {
     nextActive = nextItems.length - 1;
   }
   commitPreviewCollection({ items: nextItems, active_index: nextActive });
-  statusMessage.value = nextItems.length > 0 ? `已删除参考图（剩余 ${nextItems.length} 张）` : "已清除节点参考图";
+  statusMessage.value = nextItems.length > 0 ? t('removed_reference_image_remaining', nextItems.length) : t('cleared_node_reference_image');
 }
 
 function onClearAllNodePreviews() {
   commitPreviewCollection({ items: [], active_index: 0 });
-  statusMessage.value = "已清空节点参考图";
+  statusMessage.value = t('cleared_node_reference_images');
 }
 
 function onReorderNodePreviews(fromIndex: number, toIndex: number) {
@@ -941,7 +942,7 @@ function setPreviewCollection(next: VpePreviewCollection) {
 function setDictKeys(keys: Set<string>) {
   dictKeysRef.value = keys;
   editor?.setDictKeys(keys);
-  statusMessage.value = `词典已更新（${keys.size.toLocaleString()} 词）`;
+  statusMessage.value = t('updated_dictionary_entries', keys.size.toLocaleString());
   if (editor) {
     const cst = parsePromptCst(editor.getText(), keys);
     void translation?.translateOnCommit(cst, false);
@@ -1182,7 +1183,7 @@ onBeforeUnmount(() => {
               variant="ghost"
               size="icon"
               :disabled="!canUndo"
-              title="撤销 (Ctrl+Z)"
+              :title="t('undo_ctrl_z')"
               @click="onUndo"
             >
               <Undo2 />
@@ -1191,7 +1192,7 @@ onBeforeUnmount(() => {
               variant="ghost"
               size="icon"
               :disabled="!canRedo"
-              title="重做 (Ctrl+Y)"
+              :title="t('redo_ctrl_y')"
               @click="onRedo"
             >
               <Redo2 />
@@ -1203,7 +1204,7 @@ onBeforeUnmount(() => {
             <div class="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5">
               <button
                 type="button"
-                title="关闭翻译"
+                :title="t('translation_off')"
                 :class="[
                   'h-7 w-8 rounded-md inline-flex items-center justify-center transition-all cursor-pointer border-0',
                   transMode === 'off'
@@ -1216,7 +1217,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 type="button"
-                title="交错行翻译"
+                :title="t('interleaved_translation')"
                 :class="[
                   'h-7 w-8 rounded-md inline-flex items-center justify-center transition-all cursor-pointer border-0',
                   transMode === 'interleaved'
@@ -1229,7 +1230,7 @@ onBeforeUnmount(() => {
               </button>
               <button
                 type="button"
-                title="整段对照翻译"
+                :title="t('side_by_side_translation')"
                 :class="[
                   'h-7 w-8 rounded-md inline-flex items-center justify-center transition-all cursor-pointer border-0',
                   transMode === 'split'
@@ -1247,8 +1248,8 @@ onBeforeUnmount(() => {
               :disabled="transMode === 'off'"
               :title="
                 transMode === 'off'
-                  ? '当前已关闭翻译'
-                  : '立即刷新翻译（翻译未知词与自然语言句子）'
+                  ? t('translation_is_off')
+                  : t('refresh_translation_for_unknown_tags_and_sentences')
               "
               @click="onRefreshTranslation"
             >
@@ -1261,7 +1262,7 @@ onBeforeUnmount(() => {
             <Button
               :variant="favoritesManagerOpen ? 'secondary' : 'ghost'"
               size="icon"
-              title="收藏夹管理（编辑器空白处输入 / 快捷调用）"
+              :title="t('manage_favorites_type_in_the_editor_for')"
               @click="favoritesManagerOpen = true"
             >
               <Star class="size-4" />
@@ -1269,7 +1270,7 @@ onBeforeUnmount(() => {
             <Button
               :variant="aiDockCollapsed ? 'ghost' : 'secondary'"
               size="icon"
-              title="显示/隐藏 AI 辅助栏"
+              :title="t('toggle_ai_assistant')"
               @click="aiDockCollapsed = !aiDockCollapsed"
             >
               <Sparkles />
@@ -1277,7 +1278,7 @@ onBeforeUnmount(() => {
             <Button
               variant="ghost"
               size="icon"
-              :title="isDark ? '切换至日间模式' : '切换至夜间模式'"
+              :title="isDark ? t('switch_to_light_mode') : t('switch_to_dark_mode')"
               @click="toggleTheme"
             >
               <Sun v-if="isDark" />
@@ -1286,12 +1287,12 @@ onBeforeUnmount(() => {
             <Button
               :variant="settingsOpen ? 'secondary' : 'ghost'"
               size="icon"
-              title="插件设置"
+              :title="t('plugin_settings')"
               @click="settingsOpen = !settingsOpen"
             >
               <Settings />
             </Button>
-            <Button variant="ghost" size="icon" title="关闭编辑器" @click="onClose">
+            <Button variant="ghost" size="icon" :title="t('close_editor')" @click="onClose">
               <X />
             </Button>
           </div>
@@ -1326,7 +1327,7 @@ onBeforeUnmount(() => {
               @mousedown.prevent
             >
               <div class="flex items-center gap-0.5">
-                <SimpleTooltip text="降低权重 -0.1" :dark="isDark" side="top">
+                <SimpleTooltip :text="t('decrease_weight_by_0_1')" :dark="isDark" side="top">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -1335,7 +1336,7 @@ onBeforeUnmount(() => {
                     <Minus />
                   </Button>
                 </SimpleTooltip>
-                <SimpleTooltip text="提高权重 +0.1" :dark="isDark" side="top">
+                <SimpleTooltip :text="t('increase_weight_by_0_1')" :dark="isDark" side="top">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -1347,7 +1348,7 @@ onBeforeUnmount(() => {
 
                 <div class="w-px h-4 bg-border mx-0.5" />
 
-                <SimpleTooltip text="禁用 / 启用 /* ... */" :dark="isDark" side="top">
+                <SimpleTooltip :text="t('toggle_mute_block')" :dark="isDark" side="top">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -1359,7 +1360,7 @@ onBeforeUnmount(() => {
 
                 <div class="w-px h-4 bg-border mx-0.5" />
 
-                <SimpleTooltip text="扩大选区 (Alt+↑)" :dark="isDark" side="top">
+                <SimpleTooltip :text="t('expand_selection_alt')" :dark="isDark" side="top">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -1368,7 +1369,7 @@ onBeforeUnmount(() => {
                     <Maximize2 />
                   </Button>
                 </SimpleTooltip>
-                <SimpleTooltip text="缩小选区 (Alt+↓)" :dark="isDark" side="top">
+                <SimpleTooltip :text="t('shrink_selection_alt')" :dark="isDark" side="top">
                   <Button
                     variant="ghost"
                     size="icon"
@@ -1381,7 +1382,7 @@ onBeforeUnmount(() => {
                 <div class="w-px h-4 bg-border mx-0.5" />
 
                 <SimpleTooltip
-                  :text="activeSelectionFavorite ? '已收藏（点击取消收藏）' : '收藏此片段'"
+                  :text="activeSelectionFavorite ? t('favorited_click_to_remove') : t('add_this_snippet_to_favorites')"
                   :dark="isDark"
                   side="top"
                 >
@@ -1466,7 +1467,7 @@ onBeforeUnmount(() => {
       <div
         ref="resizeHandleEl"
         class="absolute right-0.5 bottom-0.5 w-4 h-4 z-40 cursor-nwse-resize text-muted-foreground hover:text-foreground flex items-center justify-center opacity-70 hover:opacity-100"
-        title="拖动调整窗口大小"
+        :title="t('drag_to_resize_window')"
         @mousedown="onResizeMouseDown"
       >
         <svg viewBox="0 0 12 12" class="size-3 stroke-current fill-none" stroke-width="1.5" stroke-linecap="round">
@@ -1477,10 +1478,10 @@ onBeforeUnmount(() => {
 
     <ConfirmDialog
       v-model:open="splitSentencesConfirmOpen"
-      title="是否将自然语言部分格式化为每句话独占一行？"
-      description="仅拆分自然语言段落中的独立句子，保留原有 Tags 结构（支持 Ctrl+Z 撤销）。"
-      confirm-text="是"
-      cancel-text="否"
+      :title="t('put_each_sentence_on_its_own_line')"
+      :description="t('only_prose_is_split_tags_stay_in')"
+      :confirm-text="t('yes')"
+      :cancel-text="t('no')"
       :is-dark="isDark"
       @confirm="onConfirmSplitSentencesPerLine"
       @cancel="onCancelSplitSentencesPerLine"
@@ -1488,10 +1489,10 @@ onBeforeUnmount(() => {
 
     <ConfirmDialog
       v-model:open="unfavoriteConfirmOpen"
-      title="是否取消收藏？"
-      description="取消后将从收藏夹中移除该片段及其独占的预览图。"
-      confirm-text="取消收藏"
-      cancel-text="保留"
+      :title="t('remove_from_favorites')"
+      :description="t('this_removes_the_snippet_and_any_preview')"
+      :confirm-text="t('remove_favorite')"
+      :cancel-text="t('keep')"
       :destructive="true"
       :is-dark="isDark"
       @confirm="onConfirmUnfavorite"

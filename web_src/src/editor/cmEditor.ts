@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import { history, redo, undo } from "@codemirror/commands";
 import {
   Compartment,
@@ -2661,12 +2662,12 @@ export class VisualPromptCmEditor {
     const matchedSpan = this.lastCst.spans.find(
       (s) => s.from === activeRange.from && s.to === activeRange.to
     );
-    let kindLabel = "整段 Tags";
+    let kindLabel = t('tag_block');
     if (matchedSpan) {
-      if (matchedSpan.kind === "DICT_TAG") kindLabel = "词典 Tag";
-      else if (matchedSpan.kind === "UNKNOWN_TAG") kindLabel = "未知 Tag";
-      else if (matchedSpan.kind === "SENTENCE") kindLabel = "自然语言句子";
-      else if (matchedSpan.kind === "MUTE_BLOCK") kindLabel = "已禁用";
+      if (matchedSpan.kind === "DICT_TAG") kindLabel = t('dictionary_tag');
+      else if (matchedSpan.kind === "UNKNOWN_TAG") kindLabel = t('unknown_tag');
+      else if (matchedSpan.kind === "SENTENCE") kindLabel = t('natural_language_sentence');
+      else if (matchedSpan.kind === "MUTE_BLOCK") kindLabel = t('muted');
     }
     const rawText = this.view.state.doc.sliceString(activeRange.from, activeRange.to);
     const { weight } = unwrapWeightShell(rawText);

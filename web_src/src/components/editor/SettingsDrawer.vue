@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "@/i18n";
 import { computed, ref, watch } from "vue";
 import { X, RefreshCw, RotateCcw } from "@lucide/vue";
 import type { VpeApiClient } from "@/api/client";
@@ -24,10 +25,10 @@ import TabsContent from "@/components/ui/tabs/TabsContent.vue";
 
 const MODE_KEYS: LLMPresetId[] = ["local_rewrite", "image_reverse_infer"];
 
-const MODE_LABELS: Record<LLMPresetId, string> = {
-  local_rewrite: "修改",
-  image_reverse_infer: "反推",
-};
+const MODE_LABELS = computed<Record<LLMPresetId, string>>(() => ({
+  local_rewrite: t('edit'),
+  image_reverse_infer: t('reverse_prompt'),
+}));
 
 function normalizeMode(raw: string | undefined): LLMPresetId {
   return raw === "image_reverse_infer" ? "image_reverse_infer" : "local_rewrite";
@@ -53,35 +54,35 @@ const emit = defineEmits<{
 
 type ColorFieldKey = keyof EditorColorPalette;
 
-const COLOR_FIELDS: Array<{ key: ColorFieldKey; label: string }> = [
-  { key: "editor_bg", label: "编辑器背景色" },
-  { key: "text_color", label: "原文文字色" },
-  { key: "translation_text", label: "翻译文字色" },
-  { key: "gutter_text", label: "行号文字色" },
-  { key: "active_gutter_text", label: "当前行号高亮色" },
-  { key: "active_line_border", label: "当前行边框色" },
-  { key: "selection_bg", label: "选区背景色" },
-  { key: "accent_color", label: "高亮与光标色" },
-  { key: "active_inline_border", label: "编辑态区域边框色" },
-  { key: "active_inline_bg", label: "编辑态区域背景色" },
-];
+const COLOR_FIELDS = computed<Array<{ key: ColorFieldKey; label: string }>>(() => [
+  { key: "editor_bg", label: t('editor_background') },
+  { key: "text_color", label: t('source_text') },
+  { key: "translation_text", label: t('translation_text') },
+  { key: "gutter_text", label: t('line_number_text') },
+  { key: "active_gutter_text", label: t('active_line_number') },
+  { key: "active_line_border", label: t('active_line_border') },
+  { key: "selection_bg", label: t('selection_background') },
+  { key: "accent_color", label: t('highlight_and_caret') },
+  { key: "active_inline_border", label: t('editing_range_border') },
+  { key: "active_inline_bg", label: t('editing_range_background') },
+]);
 
-const ACTIVE_INLINE_BORDER_OPTIONS: Array<{
+const ACTIVE_INLINE_BORDER_OPTIONS = computed<Array<{
   value: "dashed" | "solid" | "none";
   label: string;
-}> = [
-  { value: "dashed", label: "虚线" },
-  { value: "solid", label: "实线" },
-  { value: "none", label: "无边框" },
-];
+}>>(() => [
+  { value: "dashed", label: t('dashed') },
+  { value: "solid", label: t('solid') },
+  { value: "none", label: t('no_border') },
+]);
 
-const ACTIVE_INLINE_HEIGHT_OPTIONS: Array<{
+const ACTIVE_INLINE_HEIGHT_OPTIONS = computed<Array<{
   value: "fit_text" | "line_height";
   label: string;
-}> = [
-  { value: "fit_text", label: "适应文字" },
-  { value: "line_height", label: "与行高相同" },
-];
+}>>(() => [
+  { value: "fit_text", label: t('fit_text') },
+  { value: "line_height", label: t('match_line_height') },
+]);
 
 type SizeFieldKey =
   | "editor_font_size"
@@ -96,7 +97,7 @@ type SizeFieldKey =
   | "trans_bottom_gap"
   | "active_inline_padding_x";
 
-const SIZE_FIELDS: Array<{
+const SIZE_FIELDS = computed<Array<{
   key: SizeFieldKey;
   label: string;
   unit: string;
@@ -104,19 +105,19 @@ const SIZE_FIELDS: Array<{
   max: number;
   step: number;
   defaultVal: number;
-}> = [
-  { key: "editor_font_size", label: "原文字号", unit: "px", min: 10, max: 32, step: 0.5, defaultVal: 14.5 },
-  { key: "editor_line_height", label: "原文行高", unit: "倍", min: 1.0, max: 3.0, step: 0.02, defaultVal: 1.78 },
-  { key: "gutter_font_size", label: "行号字号", unit: "px", min: 8, max: 24, step: 0.5, defaultVal: 11.5 },
-  { key: "trans_tag_font_size", label: "词条翻译字号", unit: "px", min: 8, max: 24, step: 0.5, defaultVal: 11.5 },
-  { key: "trans_sentence_font_size", label: "句子翻译字号", unit: "px", min: 8, max: 24, step: 0.5, defaultVal: 12 },
-  { key: "editor_padding_top", label: "编辑区上边距", unit: "px", min: 0, max: 64, step: 1, defaultVal: 18 },
-  { key: "editor_padding_right", label: "编辑区右边距", unit: "px", min: 0, max: 64, step: 1, defaultVal: 24 },
-  { key: "editor_padding_left", label: "编辑区左边距", unit: "px", min: 0, max: 64, step: 1, defaultVal: 8 },
-  { key: "gutter_gap", label: "行号与正文间距", unit: "px", min: 0, max: 40, step: 1, defaultVal: 12 },
-  { key: "trans_bottom_gap", label: "翻译块底部间距", unit: "px", min: 0, max: 32, step: 1, defaultVal: 8 },
-  { key: "active_inline_padding_x", label: "编辑态左右内边距", unit: "px", min: 0, max: 16, step: 1, defaultVal: 0 },
-];
+}>>(() => [
+  { key: "editor_font_size", label: t('source_font_size'), unit: "px", min: 10, max: 32, step: 0.5, defaultVal: 14.5 },
+  { key: "editor_line_height", label: t('source_line_height'), unit: t('multiplier'), min: 1.0, max: 3.0, step: 0.02, defaultVal: 1.78 },
+  { key: "gutter_font_size", label: t('line_number_font_size'), unit: "px", min: 8, max: 24, step: 0.5, defaultVal: 11.5 },
+  { key: "trans_tag_font_size", label: t('tag_translation_font_size'), unit: "px", min: 8, max: 24, step: 0.5, defaultVal: 11.5 },
+  { key: "trans_sentence_font_size", label: t('sentence_translation_font_size'), unit: "px", min: 8, max: 24, step: 0.5, defaultVal: 12 },
+  { key: "editor_padding_top", label: t('editor_top_padding'), unit: "px", min: 0, max: 64, step: 1, defaultVal: 18 },
+  { key: "editor_padding_right", label: t('editor_right_padding'), unit: "px", min: 0, max: 64, step: 1, defaultVal: 24 },
+  { key: "editor_padding_left", label: t('editor_left_padding'), unit: "px", min: 0, max: 64, step: 1, defaultVal: 8 },
+  { key: "gutter_gap", label: t('gutter_spacing'), unit: "px", min: 0, max: 40, step: 1, defaultVal: 12 },
+  { key: "trans_bottom_gap", label: t('spacing_below_translation'), unit: "px", min: 0, max: 32, step: 1, defaultVal: 8 },
+  { key: "active_inline_padding_x", label: t('editing_range_horizontal_padding'), unit: "px", min: 0, max: 16, step: 1, defaultVal: 0 },
+]);
 
 // Draft fields synced from props.config
 const dictUrl = ref("");
@@ -156,7 +157,7 @@ const defaultColorPreview = computed<EditorColorPalette>(() =>
 );
 
 const hasCustomColorsInActiveTheme = computed(() =>
-  COLOR_FIELDS.some((f) => Boolean(activeColorPalette.value[f.key]))
+  COLOR_FIELDS.value.some((f) => Boolean(activeColorPalette.value[f.key]))
 );
 
 function parseCssColor(raw: string | undefined, fallbackHex: string): { hex: string; alpha: number } {
@@ -232,24 +233,24 @@ function resetColorField(key: ColorFieldKey) {
 }
 
 function resetActiveThemeColors() {
-  for (const field of COLOR_FIELDS) {
+  for (const field of COLOR_FIELDS.value) {
     activeColorPalette.value[field.key] = "";
   }
   emit(
     "status",
-    `已重置${editingColorTheme.value === "dark" ? "深色" : "浅色"}主题编辑器颜色为默认（保存设置后生效）`
+    t('reset_editor_colors_save_settings_to_keep', t(editingColorTheme.value))
   );
 }
 
 const hasCustomSizes = computed(() =>
-  SIZE_FIELDS.some((f) => Number(appearance.value[f.key] ?? f.defaultVal) !== f.defaultVal)
+  SIZE_FIELDS.value.some((f) => Number(appearance.value[f.key] ?? f.defaultVal) !== f.defaultVal)
 );
 
 function resetEditorSizes() {
-  for (const field of SIZE_FIELDS) {
+  for (const field of SIZE_FIELDS.value) {
     appearance.value[field.key] = field.defaultVal;
   }
-  emit("status", "已重置编辑器文字与边距尺寸为默认（保存设置后生效）");
+  emit("status", t('reset_editor_sizes_and_spacing_save_settings'));
 }
 
 const transProvider = ref<PublicConfig["translation"]["provider"]>("bing");
@@ -263,7 +264,7 @@ const llmModel = ref("");
 const llmVisionModel = ref("");
 const availableModels = ref<string[]>([]);
 const fetchingModels = ref(false);
-const fetchModelsHint = ref("从 Base URL 拉取列表");
+const fetchModelsHint = ref(t('fetch_list_from_base_url'));
 
 const activeSysMode = ref<LLMPresetId>("local_rewrite");
 const defaultSysPrompts = ref<Record<LLMPresetId, string>>({
@@ -425,31 +426,31 @@ watch(
 );
 
 async function onSyncDict() {
-  emit("status", "正在下载并构建本地词典索引...");
+  emit("status", t('downloading_and_indexing_the_dictionary'));
   try {
     const res = await props.api.syncDictionary(dictUrl.value.trim());
     await emit("dict-synced");
-    emit("status", `词典同步完成：${res.entry_count.toLocaleString()} 条`);
+    emit("status", t('synced_dictionary_entries', res.entry_count.toLocaleString()));
   } catch (err: unknown) {
-    emit("status", err instanceof Error ? `词典同步失败：${err.message}` : "词典同步失败");
+    emit("status", err instanceof Error ? t('dictionary_sync_failed', err.message) : t('dictionary_sync_failed_204'));
   }
 }
 
 async function onFetchModels() {
   fetchingModels.value = true;
-  fetchModelsHint.value = "正在获取...";
+  fetchModelsHint.value = t('fetching');
   try {
     const models = await props.api.fetchLlmModels(
       llmBaseUrl.value.trim(),
       llmApiKey.value.trim() || undefined
     );
     availableModels.value = models;
-    fetchModelsHint.value = `已获取 ${models.length} 个模型`;
-    emit("status", `已获取 ${models.length} 个可用 LLM 模型`);
+    fetchModelsHint.value = t('fetched_models', models.length);
+    emit("status", t('fetched_available_models', models.length));
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : "获取模型失败";
-    fetchModelsHint.value = "获取失败";
-    emit("status", `获取模型失败：${msg}`);
+    const msg = err instanceof Error ? err.message : t('could_not_fetch_models');
+    fetchModelsHint.value = t('fetch_failed');
+    emit("status", t('could_not_fetch_models_210', msg));
   } finally {
     fetchingModels.value = false;
   }
@@ -457,7 +458,7 @@ async function onFetchModels() {
 
 function onResetSysPrompt() {
   draftSysPrompts.value[activeSysMode.value] = defaultSysPrompts.value[activeSysMode.value] || "";
-  emit("status", `已重置「${MODE_LABELS[activeSysMode.value]}」为默认系统提示词（保存设置后生效）`);
+  emit("status", t('restored_default_system_prompt_for_save_settings', MODE_LABELS.value[activeSysMode.value]));
 }
 
 function resetPresetForm() {
@@ -484,7 +485,7 @@ async function persistCustomPresets(statusMsg: string) {
     emit("config-updated", updated);
     emit("status", statusMsg);
   } catch (err: unknown) {
-    emit("status", err instanceof Error ? `保存预设失败：${err.message}` : "保存预设失败");
+    emit("status", err instanceof Error ? t('could_not_save_preset', err.message) : t('could_not_save_preset_213'));
   }
 }
 
@@ -493,13 +494,13 @@ function onDeletePreset(p: CustomLLMPreset) {
   if (editingPresetId.value === p.id) {
     resetPresetForm();
   }
-  void persistCustomPresets(`已删除预设：${p.name}`);
+  void persistCustomPresets(t('deleted_preset', p.name));
 }
 
 function onSaveCustomPreset() {
   const name = presetName.value.trim();
   if (!name) {
-    emit("status", "请填写预设名称");
+    emit("status", t('enter_a_preset_name'));
     return;
   }
   const mode = presetMode.value;
@@ -513,7 +514,7 @@ function onSaveCustomPreset() {
         : item
     );
     resetPresetForm();
-    void persistCustomPresets(`已更新预设：${name}`);
+    void persistCustomPresets(t('updated_preset', name));
   } else {
     const newPreset: CustomLLMPreset = {
       id: `preset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
@@ -524,7 +525,7 @@ function onSaveCustomPreset() {
     };
     draftCustomPresets.value = [...draftCustomPresets.value, newPreset];
     resetPresetForm();
-    void persistCustomPresets(`已新增预设：${name}`);
+    void persistCustomPresets(t('added_preset', name));
   }
 }
 
@@ -573,10 +574,10 @@ async function onSaveAll() {
     emit("config-updated", updated);
     llmApiKey.value = "";
     transApiKey.value = "";
-    emit("status", "设置已保存");
+    emit("status", t('settings_saved'));
     emit("update:open", false);
   } catch (err: unknown) {
-    emit("status", err instanceof Error ? `保存失败：${err.message}` : "保存失败");
+    emit("status", err instanceof Error ? t('could_not_save', err.message) : t('could_not_save_220'));
   }
 }
 </script>
@@ -588,8 +589,8 @@ async function onSaveAll() {
   >
     <!-- Header -->
     <div class="flex items-center justify-between shrink-0">
-      <span class="text-sm font-semibold text-foreground">插件设置</span>
-      <Button variant="ghost" size="icon-sm" title="关闭设置" @click="emit('update:open', false)">
+      <span class="text-sm font-semibold text-foreground">{{ t('plugin_settings') }}</span>
+      <Button variant="ghost" size="icon-sm" :title="t('close_settings')" @click="emit('update:open', false)">
         <X />
       </Button>
     </div>
@@ -601,11 +602,11 @@ async function onSaveAll() {
       @update:model-value="emit('update:activeTab', String($event))"
     >
       <TabsList class="grid grid-cols-5 w-full shrink-0">
-        <TabsTrigger value="general">常规</TabsTrigger>
-        <TabsTrigger value="appearance">外观</TabsTrigger>
-        <TabsTrigger value="translation">翻译</TabsTrigger>
-        <TabsTrigger value="llm">模型</TabsTrigger>
-        <TabsTrigger value="presets">预设</TabsTrigger>
+        <TabsTrigger value="general">{{ t('general') }}</TabsTrigger>
+        <TabsTrigger value="appearance">{{ t('appearance') }}</TabsTrigger>
+        <TabsTrigger value="translation">{{ t('translation') }}</TabsTrigger>
+        <TabsTrigger value="llm">{{ t('models') }}</TabsTrigger>
+        <TabsTrigger value="presets">{{ t('presets') }}</TabsTrigger>
       </TabsList>
 
       <div class="flex-1 min-h-0 overflow-y-auto pr-0.5">
@@ -614,41 +615,41 @@ async function onSaveAll() {
           <div class="flex flex-col gap-1.5">
             <div class="flex items-center justify-between gap-2">
               <label class="text-xs font-medium text-muted-foreground">
-                ffdkj Danbooru 词典链接（支持 tag.sqlite / CSV）
+                {{ t('ffdkj_danbooru_dictionary_url_tag_sqlite_or') }}
               </label>
               <Badge variant="secondary" class="shrink-0 font-normal">
-                词典 {{ dictCount.toLocaleString() }} 词
+                {{ t('dictionary') }} {{ dictCount.toLocaleString() }} {{ t('entries') }}
               </Badge>
             </div>
             <Input v-model="dictUrl" />
           </div>
 
           <Button variant="default" class="w-full" @click="onSyncDict">
-            拉取并更新本地词典
+            {{ t('download_and_update_the_local_dictionary') }}
           </Button>
 
           <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
             <input v-model="replaceUnderscore" type="checkbox" class="accent-primary cursor-pointer" />
-            <span>自动补全插入时将下划线 _ 转为空格</span>
+            <span>{{ t('replace_underscores_with_spaces_when_inserting_suggestions') }}</span>
           </label>
 
           <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
             <input v-model="autoSpaceAfterComma" type="checkbox" class="accent-primary cursor-pointer" />
-            <span>仅输入逗号并失焦时自动补全逗号后空格</span>
+            <span>{{ t('add_a_space_after_a_lone_comma') }}</span>
           </label>
 
           <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
             <input v-model="embedBase64" type="checkbox" class="accent-primary cursor-pointer" />
-            <span>工作流 JSON 同时保存压缩 base64 缩略图</span>
+            <span>{{ t('save_a_compressed_base64_thumbnail_in_workflow') }}</span>
           </label>
 
           <div class="pt-2 mt-1 border-t border-border flex flex-col gap-2">
             <span class="text-xs font-medium text-muted-foreground">
-              收藏夹 “/” 自动填充默认排序
+              {{ t('default_favorites_order') }}
             </span>
             <div class="grid grid-cols-2 gap-2.5">
               <div class="flex flex-col gap-1">
-                <label class="text-[11px] text-muted-foreground">最近使用置顶数 (n)</label>
+                <label class="text-[11px] text-muted-foreground">{{ t('pin_recently_used_favorites_n') }}</label>
                 <Input
                   v-model.number="favRecentUsedCount"
                   type="number"
@@ -658,7 +659,7 @@ async function onSaveAll() {
                 />
               </div>
               <div class="flex flex-col gap-1">
-                <label class="text-[11px] text-muted-foreground">最新收藏置顶数 (m)</label>
+                <label class="text-[11px] text-muted-foreground">{{ t('pin_recently_added_favorites_m') }}</label>
                 <Input
                   v-model.number="favRecentAddedCount"
                   type="number"
@@ -675,7 +676,7 @@ async function onSaveAll() {
         <TabsContent value="appearance" class="flex flex-col gap-3">
           <div class="flex flex-col gap-2.5">
             <span class="text-xs font-medium text-muted-foreground">
-              编辑器外观（VS Code 风格）
+              {{ t('editor_appearance_vs_code_style') }}
             </span>
 
             <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -684,7 +685,7 @@ async function onSaveAll() {
                 type="checkbox"
                 class="accent-primary cursor-pointer"
               />
-              <span>光标所在行显示轻微上下边框</span>
+              <span>{{ t('show_subtle_borders_above_and_below_the') }}</span>
             </label>
 
             <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -693,7 +694,7 @@ async function onSaveAll() {
                 type="checkbox"
                 class="accent-primary cursor-pointer"
               />
-              <span>高亮当前行行号</span>
+              <span>{{ t('highlight_the_active_line_number') }}</span>
             </label>
 
             <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -702,7 +703,7 @@ async function onSaveAll() {
                 type="checkbox"
                 class="accent-primary cursor-pointer"
               />
-              <span>显示左侧行号</span>
+              <span>{{ t('show_line_numbers') }}</span>
             </label>
 
             <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -711,7 +712,7 @@ async function onSaveAll() {
                 type="checkbox"
                 class="accent-primary cursor-pointer"
               />
-              <span>启用自动换行</span>
+              <span>{{ t('wrap_long_lines') }}</span>
             </label>
 
             <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -720,7 +721,7 @@ async function onSaveAll() {
                 type="checkbox"
                 class="accent-primary cursor-pointer"
               />
-              <span>括号配对高亮（() / [] / {}）</span>
+              <span>{{ t('highlight_matching_brackets') }}</span>
             </label>
 
             <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -729,7 +730,7 @@ async function onSaveAll() {
                 type="checkbox"
                 class="accent-primary cursor-pointer"
               />
-              <span>选中文本时高亮全文相同词</span>
+              <span>{{ t('highlight_other_occurrences_of_the_selected_text') }}</span>
             </label>
 
             <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -738,11 +739,11 @@ async function onSaveAll() {
                 type="checkbox"
                 class="accent-primary cursor-pointer"
               />
-              <span>VS Code 风格滚动条、选区与光标样式</span>
+              <span>{{ t('vs_code_style_scrollbar_selection_and_caret') }}</span>
             </label>
 
             <div class="flex items-center justify-between gap-2 pt-1">
-              <span class="text-xs text-foreground">编辑态区域边框样式</span>
+              <span class="text-xs text-foreground">{{ t('editing_range_border_style') }}</span>
               <div class="inline-flex items-center rounded-md border border-border bg-muted p-0.5 text-[11px]">
                 <button
                   v-for="opt in ACTIVE_INLINE_BORDER_OPTIONS"
@@ -762,7 +763,7 @@ async function onSaveAll() {
             </div>
 
             <div class="flex items-center justify-between gap-2">
-              <span class="text-xs text-foreground">编辑态区域边框高度</span>
+              <span class="text-xs text-foreground">{{ t('editing_range_border_height') }}</span>
               <div class="inline-flex items-center rounded-md border border-border bg-muted p-0.5 text-[11px]">
                 <button
                   v-for="opt in ACTIVE_INLINE_HEIGHT_OPTIONS"
@@ -785,7 +786,7 @@ async function onSaveAll() {
           <div class="pt-3 mt-0.5 border-t border-border flex flex-col gap-2.5">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-medium text-muted-foreground">
-                文字与边距尺寸（实时预览）
+                {{ t('text_size_and_spacing_live_preview') }}
               </span>
               <Button
                 variant="ghost"
@@ -795,7 +796,7 @@ async function onSaveAll() {
                 @click="resetEditorSizes"
               >
                 <RotateCcw class="size-3" />
-                <span>恢复默认</span>
+                <span>{{ t('reset_defaults') }}</span>
               </Button>
             </div>
 
@@ -824,7 +825,7 @@ async function onSaveAll() {
           <div class="pt-3 mt-0.5 border-t border-border flex flex-col gap-2.5">
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-medium text-muted-foreground">
-                编辑器颜色配置
+                {{ t('editor_colors') }}
               </span>
               <div class="inline-flex items-center rounded-md border border-border bg-muted p-0.5 text-[11px]">
                 <button
@@ -837,7 +838,7 @@ async function onSaveAll() {
                   ]"
                   @click="editingColorTheme = 'light'"
                 >
-                  浅色主题
+                  {{ t('light_theme') }}
                 </button>
                 <button
                   type="button"
@@ -849,17 +850,17 @@ async function onSaveAll() {
                   ]"
                   @click="editingColorTheme = 'dark'"
                 >
-                  深色主题
+                  {{ t('dark_theme') }}
                 </button>
               </div>
             </div>
 
             <p class="text-[11px] text-muted-foreground leading-relaxed m-0">
               <template v-if="(editingColorTheme === 'dark') === Boolean(isDark)">
-                浅色与深色主题独立保存；调整颜色时左侧编辑器实时预览。
+                {{ t('light_and_dark_colors_are_saved_separately') }}
               </template>
               <template v-else>
-                当前正在编辑{{ editingColorTheme === "dark" ? "深色" : "浅色" }}主题颜色，切换弹窗日/夜间模式即可预览效果。
+                {{ t('editing_theme_colors', t(editingColorTheme)) }}
               </template>
             </p>
 
@@ -875,13 +876,13 @@ async function onSaveAll() {
                     <input
                       type="text"
                       :value="activeColorPalette[field.key]"
-                      placeholder="默认"
+                      :placeholder="t('default')"
                       class="w-[138px] h-6 px-1.5 rounded border border-input bg-background text-[11px] font-mono text-foreground placeholder:text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
                       @input="setColorFieldText(field.key, ($event.target as HTMLInputElement).value)"
                     />
                     <label
                       class="relative inline-flex items-center justify-center w-6 h-6 rounded border border-border overflow-hidden cursor-pointer shadow-xs shrink-0"
-                      :title="`选择${field.label}`"
+                      :title="t('select', field.label)"
                       :style="{
                         backgroundColor:
                           activeColorPalette[field.key] || defaultColorPreview[field.key],
@@ -903,17 +904,17 @@ async function onSaveAll() {
                           ? 'bg-accent text-accent-foreground font-medium'
                           : 'text-muted-foreground'
                       "
-                      title="设为透明/无颜色"
+                      :title="t('set_transparent')"
                       @click="setColorFieldTransparent(field.key)"
                     >
-                      透明
+                      {{ t('transparent') }}
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon-sm"
                       class="h-6 w-6"
                       :disabled="!activeColorPalette[field.key]"
-                      title="恢复默认"
+                      :title="t('reset_defaults')"
                       @click="resetColorField(field.key)"
                     >
                       <RotateCcw class="size-3" />
@@ -921,7 +922,7 @@ async function onSaveAll() {
                   </div>
                 </div>
                 <div class="flex items-center gap-2">
-                  <span class="text-[10px] text-muted-foreground shrink-0">透明度</span>
+                  <span class="text-[10px] text-muted-foreground shrink-0">{{ t('opacity') }}</span>
                   <input
                     type="range"
                     min="0"
@@ -946,7 +947,7 @@ async function onSaveAll() {
               @click="resetActiveThemeColors"
             >
               <RotateCcw class="size-3.5" />
-              <span>恢复{{ editingColorTheme === "dark" ? "深色" : "浅色" }}主题默认颜色</span>
+              <span>{{ t('restore') }}{{ editingColorTheme === "dark" ? t('dark') : t('light') }}{{ t('theme_default_color') }}</span>
             </Button>
           </div>
         </TabsContent>
@@ -955,41 +956,41 @@ async function onSaveAll() {
         <TabsContent value="translation" class="flex flex-col gap-3">
           <div class="flex flex-col gap-1.5">
             <label class="text-xs font-medium text-muted-foreground">
-              翻译模式（词典未命中词与句子）
+              {{ t('translation_provider_for_unknown_tags_and_sentences') }}
             </label>
             <select
               v-model="transProvider"
               class="flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
-              <option value="bing">Bing 翻译（免配置 · 默认）</option>
-              <option value="alibaba">阿里翻译（免配置）</option>
-              <option value="youdao">有道翻译（免配置）</option>
-              <option value="llm">LLM 翻译（需配置模型标签页）</option>
-              <option value="third_party">自定义第三方翻译 API</option>
+              <option value="bing">{{ t('bing_translator_default_no_setup') }}</option>
+              <option value="alibaba">{{ t('alibaba_translate_no_setup') }}</option>
+              <option value="youdao">{{ t('youdao_translate_no_setup') }}</option>
+              <option value="llm">{{ t('llm_translation_configure_in_models') }}</option>
+              <option value="third_party">{{ t('custom_translation_api') }}</option>
             </select>
           </div>
 
           <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
             <input v-model="autoTranslateOnExit" type="checkbox" class="accent-primary cursor-pointer" />
-            <span>退出编辑态时自动调用翻译引擎翻译未知词/句子</span>
+            <span>{{ t('translate_unknown_tags_and_sentences_when_leaving') }}</span>
           </label>
 
           <div class="flex flex-col gap-1.5">
             <label class="text-xs font-medium text-muted-foreground">
-              自定义第三方翻译 API URL（仅第三方模式使用）
+              {{ t('custom_translation_api_url_used_only_with') }}
             </label>
             <Input v-model="thirdPartyUrl" placeholder="https://example.com/translate" />
           </div>
 
           <div class="flex flex-col gap-1.5">
             <label class="text-xs font-medium text-muted-foreground">
-              第三方翻译 API Key（{{
+              {{ t('custom_translation_api_key',
                 config.secrets_status?.translation_api_key_set
-                  ? "已配置 " + config.secrets_status.translation_api_key_masked
-                  : "未配置"
-              }}）
+                  ? t('configured') + config.secrets_status.translation_api_key_masked
+                  : t('not_configured')
+              ) }}
             </label>
-            <Input v-model="transApiKey" type="password" placeholder="留空保持不变，输入新 Key 覆盖" />
+            <Input v-model="transApiKey" type="password" :placeholder="t('leave_blank_to_keep_the_current_key')" />
           </div>
         </TabsContent>
 
@@ -997,45 +998,45 @@ async function onSaveAll() {
         <TabsContent value="llm" class="flex flex-col gap-3">
           <div class="flex flex-col gap-1.5">
             <label class="text-xs font-medium text-muted-foreground">
-              LLM Base URL（OpenAI 兼容）
+              {{ t('llm_base_url_openai_compatible') }}
             </label>
             <Input v-model="llmBaseUrl" />
           </div>
 
           <div class="flex flex-col gap-1.5">
             <label class="text-xs font-medium text-muted-foreground">
-              LLM API Key（{{
+              {{ t('llm_api_key',
                 config.secrets_status?.llm_api_key_set
-                  ? "已配置 " + config.secrets_status.llm_api_key_masked
-                  : "未配置"
-              }}）
+                  ? t('configured') + config.secrets_status.llm_api_key_masked
+                  : t('not_configured')
+              ) }}
             </label>
-            <Input v-model="llmApiKey" type="password" placeholder="留空保持不变，输入新 Key 覆盖" />
+            <Input v-model="llmApiKey" type="password" :placeholder="t('leave_blank_to_keep_the_current_key')" />
           </div>
 
           <div class="flex items-center gap-2">
             <Button variant="outline" size="sm" :disabled="fetchingModels" @click="onFetchModels">
               <RefreshCw :class="fetchingModels && 'animate-spin'" />
-              <span>获取可用模型</span>
+              <span>{{ t('fetch_available_models') }}</span>
             </Button>
             <span class="text-[11.5px] text-muted-foreground truncate">{{ fetchModelsHint }}</span>
           </div>
 
           <div class="flex flex-col gap-1.5">
             <label class="text-xs font-medium text-muted-foreground">
-              LLM 文本模型（可输入或下拉选择）
+              {{ t('text_model_type_or_pick_a_model') }}
             </label>
             <div class="flex items-center gap-1.5">
-              <Input v-model="llmModel" class="flex-1" placeholder="如 gpt-4o-mini / deepseek-chat" />
+              <Input v-model="llmModel" class="flex-1" :placeholder="t('e_g_gpt_4o_mini_deepseek_chat')" />
               <select
                 class="h-8 w-[88px] shrink-0 rounded-md border border-input bg-background px-1.5 text-xs text-foreground shadow-xs outline-none"
-                title="从已获取的模型列表中选择"
+                :title="t('choose_from_the_fetched_models')"
                 @change="
                   const v = ($event.target as HTMLSelectElement).value;
                   if (v) llmModel = v;
                 "
               >
-                <option value="">{{ availableModels.length > 0 ? "▾ 选择" : "▾ 无列表" }}</option>
+                <option value="">{{ availableModels.length > 0 ? t('choose') : t('no_models') }}</option>
                 <option v-for="m in availableModels" :key="m" :value="m" :selected="m === llmModel">
                   {{ m }}
                 </option>
@@ -1045,19 +1046,19 @@ async function onSaveAll() {
 
           <div class="flex flex-col gap-1.5">
             <label class="text-xs font-medium text-muted-foreground">
-              LLM 视觉模型（留空复用文本模型）
+              {{ t('vision_model_leave_blank_to_use_the') }}
             </label>
             <div class="flex items-center gap-1.5">
-              <Input v-model="llmVisionModel" class="flex-1" placeholder="如 gpt-4o / qwen-vl-max" />
+              <Input v-model="llmVisionModel" class="flex-1" :placeholder="t('e_g_gpt_4o_qwen_vl_max')" />
               <select
                 class="h-8 w-[88px] shrink-0 rounded-md border border-input bg-background px-1.5 text-xs text-foreground shadow-xs outline-none"
-                title="从已获取的模型列表中选择"
+                :title="t('choose_from_the_fetched_models')"
                 @change="
                   const v = ($event.target as HTMLSelectElement).value;
                   if (v) llmVisionModel = v;
                 "
               >
-                <option value="">{{ availableModels.length > 0 ? "▾ 选择" : "▾ 无列表" }}</option>
+                <option value="">{{ availableModels.length > 0 ? t('choose') : t('no_models') }}</option>
                 <option v-for="m in availableModels" :key="m" :value="m" :selected="m === llmVisionModel">
                   {{ m }}
                 </option>
@@ -1071,8 +1072,8 @@ async function onSaveAll() {
           <!-- Built-in 4 System Prompts -->
           <div class="flex flex-col gap-2 pb-3 border-b border-border">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-medium text-muted-foreground">基础功能系统提示词</span>
-              <Button variant="outline" size="xs" @click="onResetSysPrompt">重置当前默认</Button>
+              <span class="text-xs font-medium text-muted-foreground">{{ t('built_in_system_prompts') }}</span>
+              <Button variant="outline" size="xs" @click="onResetSysPrompt">{{ t('restore_default_prompt') }}</Button>
             </div>
 
             <div class="grid grid-cols-2 gap-1 rounded-md bg-muted p-0.5">
@@ -1096,31 +1097,31 @@ async function onSaveAll() {
               v-model="draftSysPrompts[activeSysMode]"
               :rows="4"
               class="font-mono text-[11.5px] leading-relaxed"
-              placeholder="输入该功能的系统提示词..."
+              :placeholder="t('enter_a_system_prompt_for_this_action')"
             />
           </div>
 
           <!-- Custom Presets Manager -->
           <div class="flex flex-col gap-2">
-            <span class="text-xs font-medium text-muted-foreground">自定义预设管理</span>
+            <span class="text-xs font-medium text-muted-foreground">{{ t('manage_custom_presets') }}</span>
 
             <div class="flex flex-col gap-1.5 max-h-[140px] overflow-y-auto">
               <div
                 v-if="draftCustomPresets.length === 0"
                 class="text-xs text-muted-foreground text-center py-2.5 border border-dashed border-border rounded-md"
               >
-                暂无自定义预设，可在下方创建
+                {{ t('no_custom_presets_create_one_below') }}
               </div>
               <div
                 v-for="p in draftCustomPresets"
                 :key="p.id"
                 class="flex items-center gap-1.5 px-2 py-1.5 rounded-md border border-border bg-muted/40 text-xs"
               >
-                <Badge variant="secondary">{{ MODE_LABELS[p.preset_id] || "修改" }}</Badge>
+                <Badge variant="secondary">{{ MODE_LABELS[p.preset_id] || t('edit') }}</Badge>
                 <span class="flex-1 truncate text-foreground">{{ p.name }}</span>
-                <Button variant="outline" size="xs" @click="onEditPreset(p)">编辑</Button>
+                <Button variant="outline" size="xs" @click="onEditPreset(p)">{{ t('edit_details') }}</Button>
                 <Button variant="ghost" size="xs" class="text-destructive hover:text-destructive" @click="onDeletePreset(p)">
-                  删除
+                  {{ t('delete') }}
                 </Button>
               </div>
             </div>
@@ -1130,7 +1131,7 @@ async function onSaveAll() {
                 <Input
                   v-model="presetName"
                   class="flex-1"
-                  placeholder="预设名称（如：二次元精修反推）"
+                  :placeholder="t('preset_name_e_g_anime_prompt_refinement')"
                 />
                 <select
                   v-model="presetMode"
@@ -1144,20 +1145,20 @@ async function onSaveAll() {
                 v-model="presetSysPrompt"
                 :rows="3"
                 class="font-mono text-[11.5px]"
-                placeholder="自定义系统提示词（可选，留空则沿用上方对应功能的系统提示词）"
+                :placeholder="t('custom_system_prompt_optional_uses_the_corresponding')"
               />
 
               <Input
                 v-model="presetInstruction"
-                placeholder="默认指令（可选，加载预设时自动填入输入框）"
+                :placeholder="t('default_instructions_optional_filled_in_when_loading')"
               />
 
               <div class="flex items-center justify-end gap-1.5">
                 <Button v-if="editingPresetId" variant="outline" size="xs" @click="resetPresetForm">
-                  取消编辑
+                  {{ t('cancel_editing') }}
                 </Button>
                 <Button variant="default" size="xs" @click="onSaveCustomPreset">
-                  {{ editingPresetId ? "更新预设" : "新增预设" }}
+                  {{ editingPresetId ? t('update_preset') : t('add_preset') }}
                 </Button>
               </div>
             </div>
@@ -1168,7 +1169,7 @@ async function onSaveAll() {
 
     <!-- Footer Save Button -->
     <Button variant="default" class="w-full shrink-0" @click="onSaveAll">
-      保存设置
+      {{ t('save_settings') }}
     </Button>
   </section>
 </template>

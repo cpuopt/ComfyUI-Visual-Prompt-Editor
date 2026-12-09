@@ -1,3 +1,4 @@
+import { t } from "@/i18n";
 import { createApp, h, reactive, type App } from "vue";
 import { VpeApiClient } from "../api/client";
 import NodeCard from "../components/node/NodeCard.vue";
@@ -534,10 +535,10 @@ export class ComfyHostAdapter {
       const meta = readMeta(node);
       const col = getCollectionFromMeta(meta);
       if (mode === "append" && col.items.length >= MAX_PREVIEW_IMAGES) {
-        cardVmRef?.showToast(`最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`);
+        cardVmRef?.showToast(t('up_to_reference_images_are_supported', MAX_PREVIEW_IMAGES));
         return;
       }
-      cardState.previewStatus = "正在上传图片...";
+      cardState.previewStatus = t('uploading_image');
       try {
         const cfg = await this.ensureConfig();
         const uploaded = await this.api.uploadImageBlob(blob, cfg.embed_base64_in_workflow);
@@ -558,8 +559,8 @@ export class ComfyHostAdapter {
         }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        cardState.previewStatus = `上传失败：${msg}`;
-        cardVmRef?.showToast(`上传失败：${msg.slice(0, 32)}`);
+        cardState.previewStatus = t('upload_failed', msg);
+        cardVmRef?.showToast(t('upload_failed', msg.slice(0, 32)));
       }
     };
 
@@ -569,12 +570,12 @@ export class ComfyHostAdapter {
       const meta = readMeta(node);
       const col = getCollectionFromMeta(meta);
       if (mode === "append" && col.items.length >= MAX_PREVIEW_IMAGES) {
-        cardVmRef?.showToast(`最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`);
+        cardVmRef?.showToast(t('up_to_reference_images_are_supported', MAX_PREVIEW_IMAGES));
         return;
       }
       const cfg = await this.ensureConfig();
       cardState.urlLoading = true;
-      cardState.previewStatus = "正在获取网络图片...";
+      cardState.previewStatus = t('fetching_image_from_url');
       try {
         const cached = await this.api.cacheImageUrl(url, cfg.embed_base64_in_workflow);
         const newItem: VpePreviewItem = {
@@ -595,8 +596,8 @@ export class ComfyHostAdapter {
         }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        cardState.previewStatus = `URL 获取失败：${msg}`;
-        cardVmRef?.showToast(`获取失败：${msg.slice(0, 32)}`);
+        cardState.previewStatus = t('could_not_fetch_url', msg);
+        cardVmRef?.showToast(t('fetch_failed_334', msg.slice(0, 32)));
       } finally {
         cardState.urlLoading = false;
       }
@@ -663,7 +664,7 @@ export class ComfyHostAdapter {
       const [moved] = nextItems.splice(index, 1);
       nextItems.unshift(moved);
       await applyCollection({ items: nextItems, active_index: 0 });
-      cardVmRef?.showToast("已设为第一张");
+      cardVmRef?.showToast(t('moved_image_to_first_position'));
     };
 
     let dynamicMinHeight = 350;

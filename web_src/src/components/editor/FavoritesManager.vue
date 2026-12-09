@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "@/i18n";
 import { computed, ref, watch } from "vue";
 import {
   Star,
@@ -125,7 +126,7 @@ async function onSave() {
   feedbackMsg.value = "";
   const trimmed = editContent.value.trim();
   if (!trimmed) {
-    errorMsg.value = "收藏内容不能为空";
+    errorMsg.value = t('favorite_content_cannot_be_empty');
     return;
   }
   saving.value = true;
@@ -138,7 +139,7 @@ async function onSave() {
       });
       replaceOrAddInList(res.item);
       selectItem(res.item);
-      feedbackMsg.value = res.created ? "已创建收藏" : "已存在相同内容，已定位到该收藏";
+      feedbackMsg.value = res.created ? t('created_favorite') : t('this_content_is_already_favorited_the_existing');
     } else if (selectedItem.value) {
       const oldId = selectedItem.value.id;
       const updated = await props.api.updateFavorite(oldId, {
@@ -148,7 +149,7 @@ async function onSave() {
       });
       replaceOrAddInList(updated, oldId);
       selectItem(updated);
-      feedbackMsg.value = "已保存修改";
+      feedbackMsg.value = t('saved_changes');
     }
   } catch (err: unknown) {
     errorMsg.value = err instanceof Error ? err.message : String(err);
@@ -182,7 +183,7 @@ async function uploadImageBlob(blob: Blob) {
   try {
     const res = await props.api.uploadFavoriteImage(selectedItem.value.id, blob);
     replaceOrAddInList(res.item);
-    feedbackMsg.value = "已添加预览图";
+    feedbackMsg.value = t('added_preview_image');
   } catch (err: unknown) {
     errorMsg.value = err instanceof Error ? err.message : String(err);
   } finally {
@@ -231,7 +232,7 @@ async function onRemoveImage(imageId: string) {
 }
 
 function formatTime(ts: number | null): string {
-  if (!ts) return "未使用";
+  if (!ts) return t('never_used');
   const d = new Date(ts);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
@@ -255,18 +256,18 @@ function formatTime(ts: number | null): string {
         <div class="h-11 px-4 border-b border-border flex items-center justify-between gap-2 shrink-0 bg-muted/30">
           <div class="flex items-center gap-2">
             <Star class="size-4 text-amber-500 fill-amber-500" />
-            <span class="text-sm font-semibold">收藏夹管理</span>
+            <span class="text-sm font-semibold">{{ t('manage_favorites') }}</span>
             <Badge variant="secondary" class="text-[11px] font-mono">{{ favorites.length }}</Badge>
           </div>
           <div class="flex items-center gap-1.5">
             <Button size="xs" variant="default" @click="startCreateNew">
               <Plus class="size-3.5" />
-              <span>新建收藏</span>
+              <span>{{ t('new_favorite') }}</span>
             </Button>
             <Button
               size="icon-sm"
               variant="ghost"
-              title="关闭"
+              :title="t('close')"
               @click="emit('update:open', false)"
             >
               <X class="size-4" />
@@ -283,17 +284,17 @@ function formatTime(ts: number | null): string {
                 <Search class="size-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <Input
                   v-model="searchQuery"
-                  placeholder="搜索别名、内容或备注..."
+                  :placeholder="t('search_aliases_content_or_notes')"
                   class="h-8 pl-8 text-xs"
                 />
               </div>
               <div class="flex items-center gap-1 text-[11px]">
                 <button
                   v-for="opt in [
-                    { id: 'smart', label: '智能排序' },
-                    { id: 'newest', label: '最新' },
-                    { id: 'most_used', label: '高频' },
-                    { id: 'recent_used', label: '最近用' },
+                    { id: 'smart', label: t('smart_order') },
+                    { id: 'newest', label: t('newest') },
+                    { id: 'most_used', label: t('most_used') },
+                    { id: 'recent_used', label: t('recently_used') },
                   ] as const"
                   :key="opt.id"
                   type="button"
@@ -315,7 +316,7 @@ function formatTime(ts: number | null): string {
                 v-if="filteredItems.length === 0"
                 class="py-10 text-center text-xs text-muted-foreground"
               >
-                {{ favorites.length === 0 ? "暂无收藏，可在编辑器悬浮菜单或点击右上角新建" : "无匹配结果" }}
+                {{ favorites.length === 0 ? t('no_favorites_yet_create_one_here_or') : t('no_matches') }}
               </div>
               <button
                 v-for="item in filteredItems"
@@ -338,7 +339,7 @@ function formatTime(ts: number | null): string {
                 <div class="min-w-0 flex-1 flex flex-col gap-0.5">
                   <div class="flex items-center justify-between gap-1">
                     <span class="text-xs font-semibold truncate">
-                      {{ item.alias || "(无别名)" }}
+                      {{ item.alias || t('no_alias') }}
                     </span>
                     <Badge
                       v-if="item.use_count > 0"
@@ -366,64 +367,64 @@ function formatTime(ts: number | null): string {
               class="flex-1 flex flex-col items-center justify-center gap-2 text-muted-foreground text-xs"
             >
               <Star class="size-8 opacity-30" />
-              <span>选择左侧收藏查看或编辑，或点击右上角「新建收藏」</span>
+              <span>{{ t('select_a_favorite_to_view_or_edit') }}</span>
             </div>
 
             <div v-else class="flex-1 overflow-y-auto p-4 flex flex-col gap-3.5">
               <div class="flex items-center justify-between gap-2">
                 <h3 class="text-sm font-semibold">
-                  {{ creatingNew ? "新建收藏" : "编辑收藏详情" }}
+                  {{ creatingNew ? t('new_favorite') : t('edit_favorite_details') }}
                 </h3>
                 <div v-if="selectedItem" class="flex items-center gap-1.5">
                   <Button
                     size="xs"
                     variant="secondary"
-                    title="插入到当前编辑器光标处"
+                    :title="t('insert_at_the_editor_cursor')"
                     @click="emit('insert-favorite', selectedItem); emit('update:open', false)"
                   >
                     <CornerDownLeft class="size-3.5" />
-                    <span>插入</span>
+                    <span>{{ t('insert') }}</span>
                   </Button>
                   <Button
                     size="xs"
                     variant="destructive"
-                    title="删除此收藏"
+                    :title="t('delete_this_favorite')"
                     @click="deleteConfirmOpen = true"
                   >
                     <Trash2 class="size-3.5" />
-                    <span>删除</span>
+                    <span>{{ t('delete') }}</span>
                   </Button>
                 </div>
               </div>
 
               <!-- Alias -->
               <div class="flex flex-col gap-1">
-                <label class="text-xs font-medium text-muted-foreground">别名（可选，用于 / 快捷检索）</label>
+                <label class="text-xs font-medium text-muted-foreground">{{ t('alias_optional_used_by_search') }}</label>
                 <Input
                   v-model="editAlias"
-                  placeholder="例如：赛博夜景、日系赛璐璐画风..."
+                  :placeholder="t('for_example_cyberpunk_night_scene')"
                   class="h-8 text-xs"
                 />
               </div>
 
               <!-- Content -->
               <div class="flex flex-col gap-1">
-                <label class="text-xs font-medium text-muted-foreground">收藏内容（Tag / Tags 片段 / 句子）</label>
+                <label class="text-xs font-medium text-muted-foreground">{{ t('favorite_content_tag_snippet_or_sentence') }}</label>
                 <Textarea
                   v-model="editContent"
-                  rows="4"
-                  placeholder="输入提示词片段..."
+                  :rows="4"
+                  :placeholder="t('enter_a_prompt_snippet')"
                   class="font-mono text-xs resize-y"
                 />
               </div>
 
               <!-- Note -->
               <div class="flex flex-col gap-1">
-                <label class="text-xs font-medium text-muted-foreground">备注说明</label>
+                <label class="text-xs font-medium text-muted-foreground">{{ t('notes') }}</label>
                 <Textarea
                   v-model="editNote"
-                  rows="3"
-                  placeholder="写一段使用说明、适用模型或搭配建议..."
+                  :rows="3"
+                  :placeholder="t('add_usage_notes_model_recommendations_or_suggestions')"
                   class="text-xs resize-y"
                 />
               </div>
@@ -432,7 +433,7 @@ function formatTime(ts: number | null): string {
               <div v-if="selectedItem" class="flex flex-col gap-2">
                 <div class="flex items-center justify-between">
                   <label class="text-xs font-medium text-muted-foreground">
-                    预览图（{{ selectedItem.preview_image_ids.length }} 张，支持上传或 Ctrl+V 粘贴）
+                    {{ t('favorite_image_count', selectedItem.preview_image_ids.length) }}
                   </label>
                   <Button
                     size="xs"
@@ -441,7 +442,7 @@ function formatTime(ts: number | null): string {
                     @click="fileInputEl?.click()"
                   >
                     <Upload class="size-3.5" />
-                    <span>{{ uploadingImage ? "上传中..." : "添加预览图" }}</span>
+                    <span>{{ uploadingImage ? t('uploading') : t('add_preview_image') }}</span>
                   </Button>
                   <input
                     ref="fileInputEl"
@@ -457,7 +458,7 @@ function formatTime(ts: number | null): string {
                   class="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground flex flex-col items-center gap-1"
                 >
                   <ImageIcon class="size-5 opacity-50" />
-                  <span>暂无预览图，点击「添加预览图」或直接 Ctrl+V 粘贴图片</span>
+                  <span>{{ t('no_previews_yet_add_one_or_paste') }}</span>
                 </div>
 
                 <div v-else class="grid grid-cols-4 gap-2">
@@ -468,14 +469,14 @@ function formatTime(ts: number | null): string {
                   >
                     <img
                       :src="api.getFavoriteImageUrl(imgId, 256)"
-                      alt="Preview"
+                      alt=""
                       class="w-full h-full object-cover block"
                     />
                     <div class="absolute top-1 right-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                       <button
                         type="button"
                         class="size-6 rounded bg-black/70 text-white flex items-center justify-center cursor-pointer border-0"
-                        title="查看大图"
+                        :title="t('view_full_image')"
                         @click="lightboxImageId = imgId"
                       >
                         <ZoomIn class="size-3.5" />
@@ -483,7 +484,7 @@ function formatTime(ts: number | null): string {
                       <button
                         type="button"
                         class="size-6 rounded bg-destructive/90 text-white flex items-center justify-center cursor-pointer border-0"
-                        title="删除图片"
+                        :title="t('delete_image')"
                         @click="onRemoveImage(imgId)"
                       >
                         <X class="size-3.5" />
@@ -498,9 +499,9 @@ function formatTime(ts: number | null): string {
                 v-if="selectedItem"
                 class="text-[11px] text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 pt-1 border-t border-border"
               >
-                <span>使用次数：{{ selectedItem.use_count }}</span>
-                <span>收藏时间：{{ formatTime(selectedItem.created_at) }}</span>
-                <span>上次使用：{{ formatTime(selectedItem.last_used_at) }}</span>
+                <span>{{ t('times_used') }}{{ selectedItem.use_count }}</span>
+                <span>{{ t('date_added') }}{{ formatTime(selectedItem.created_at) }}</span>
+                <span>{{ t('last_used') }}{{ formatTime(selectedItem.last_used_at) }}</span>
               </div>
 
               <!-- Feedback / Error -->
@@ -511,7 +512,7 @@ function formatTime(ts: number | null): string {
               <div class="pt-1 flex justify-end gap-2">
                 <Button size="sm" variant="default" :disabled="saving" @click="onSave">
                   <Check class="size-3.5" />
-                  <span>{{ saving ? "保存中..." : creatingNew ? "创建收藏" : "保存修改" }}</span>
+                  <span>{{ saving ? t('saving') : creatingNew ? t('create_favorite') : t('save_changes') }}</span>
                 </Button>
               </div>
             </div>
@@ -527,17 +528,17 @@ function formatTime(ts: number | null): string {
       >
         <img
           :src="api.getFavoriteImageUrl(lightboxImageId)"
-          alt="Full preview"
+          :alt="t('view_full_image')"
           class="max-w-full max-h-full object-contain rounded-lg shadow-2xl"
         />
       </div>
 
       <ConfirmDialog
         v-model:open="deleteConfirmOpen"
-        title="确认删除收藏？"
-        description="删除后该收藏及其独占的预览图文件将被永久移除，无法恢复。"
-        confirm-text="确认删除"
-        cancel-text="取消"
+        :title="t('delete_favorite')"
+        :description="t('this_permanently_deletes_the_favorite_and_preview')"
+        :confirm-text="t('confirm_deletion')"
+        :cancel-text="t('cancel')"
         :destructive="true"
         :is-dark="isDark"
         @confirm="onConfirmDelete"

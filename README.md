@@ -9,37 +9,90 @@
 </p>
 
 <p align="center">
-  <img src="./docs/images/modal-editor.png" alt="Visual Prompt Editor Modal" width="960" />
+  <img src="./docs/images/feature-tour-dark/02-editor-translation.png" alt="Visual Prompt Editor with interleaved translation" width="960" />
 </p>
 
 ---
 
 ## Screenshots
 
-### ComfyUI Node (`Visual Prompt Editor`)
+The screenshots use sample reference images, prompts, favorites, translations, and AI responses. The editor supports light and dark themes.
 
-<p align="center">
-  <img src="./docs/images/node-card.png" alt="Visual Prompt Editor Node Card" width="440" />
-</p>
+### ComfyUI node
 
-- Supports up to **8 reference images** per node (paste, drag-and-drop, local upload, or URL) with thumbnail switching and lightbox zoom.
-- Changing reference images never invalidates ComfyUI execution caching.
+Up to **8 reference images** per node, with thumbnails and text input. Reference image changes preserve ComfyUI execution caching.
 
-### Smart Danbooru Autocomplete
+| Light | Dark |
+| --- | --- |
+| <img src="./docs/images/feature-tour/01-node-card.png" alt="ComfyUI node — Light" width="460" /> | <img src="./docs/images/feature-tour-dark/01-node-card.png" alt="ComfyUI node — Dark" width="460" /> |
 
-<p align="center">
-  <img src="./docs/images/modal-autocomplete.png" alt="Danbooru Autocomplete Dropdown" width="900" />
-</p>
+### Prompt editing & translation
 
-- Fuzzy English/Chinese match highlighting, post-count badges, and `Tab` / click insertion with automatic `, ` suffix (`Enter` keeps normal newline behavior).
+Mix tags and prose, adjust weights, mute snippets with `/* ... */`, and read translations below the source text.
 
-### VS Code-Style Appearance Settings & AI Copilot
+| Light | Dark |
+| --- | --- |
+| <img src="./docs/images/feature-tour/02-editor-translation.png" alt="Prompt editing & translation — Light" width="460" /> | <img src="./docs/images/feature-tour-dark/02-editor-translation.png" alt="Prompt editing & translation — Dark" width="460" /> |
 
-<p align="center">
-  <img src="./docs/images/modal-settings-ai.png" alt="VS Code Appearance Settings and AI Copilot Dock" width="900" />
-</p>
+### Reference image gallery
 
-- Every VS Code-style visual option (active-line top/bottom hairline border, active line-number highlight, line numbers, word wrap, bracket matching, selection match highlights, and chrome style) plus per-theme custom editor colors has an individual toggle in **Settings → Appearance**, alongside the expandable multimodal **AI Copilot** dock.
+Open the full image and browse references with the arrows or thumbnail strip.
+
+| Light | Dark |
+| --- | --- |
+| <img src="./docs/images/feature-tour/03-reference-gallery.png" alt="Reference image gallery — Light" width="460" /> | <img src="./docs/images/feature-tour-dark/03-reference-gallery.png" alt="Reference image gallery — Dark" width="460" /> |
+
+### Danbooru autocomplete
+
+English/Chinese matching, highlighted matches, and post counts. Press `Tab` or click to insert a tag with `, `.
+
+| Light | Dark |
+| --- | --- |
+| <img src="./docs/images/feature-tour/04-tag-autocomplete.png" alt="Danbooru autocomplete — Light" width="460" /> | <img src="./docs/images/feature-tour-dark/04-tag-autocomplete.png" alt="Danbooru autocomplete — Dark" width="460" /> |
+
+### Favorites quick insert
+
+Type `/` at a blank position to find and insert saved prompt snippets.
+
+| Light | Dark |
+| --- | --- |
+| <img src="./docs/images/feature-tour/05-favorites-autocomplete.png" alt="Favorites quick insert — Light" width="460" /> | <img src="./docs/images/feature-tour-dark/05-favorites-autocomplete.png" alt="Favorites quick insert — Dark" width="460" /> |
+
+### Favorites manager
+
+Manage snippet content, aliases, notes, preview images, and usage history.
+
+| Light | Dark |
+| --- | --- |
+| <img src="./docs/images/feature-tour/06-favorites-manager.png" alt="Favorites manager — Light" width="460" /> | <img src="./docs/images/feature-tour-dark/06-favorites-manager.png" alt="Favorites manager — Dark" width="460" /> |
+
+### AI copilot & diff preview
+
+Rewrite a selection or infer prompts from reference images, then review the diff before applying.
+
+| Light | Dark |
+| --- | --- |
+| <img src="./docs/images/feature-tour/07-ai-diff.png" alt="AI copilot & diff preview — Light" width="460" /> | <img src="./docs/images/feature-tour-dark/07-ai-diff.png" alt="AI copilot & diff preview — Dark" width="460" /> |
+
+### Appearance settings
+
+Configure line numbers, wrapping, active line highlights, editor colors, text sizes, and spacing.
+
+| Light | Dark |
+| --- | --- |
+| <img src="./docs/images/feature-tour/08-appearance-settings.png" alt="Appearance settings — Light" width="460" /> | <img src="./docs/images/feature-tour-dark/08-appearance-settings.png" alt="Appearance settings — Dark" width="460" /> |
+
+## Custom editor styles
+
+Open **Settings → Appearance** to customize the editor. For example, **Editing range border style** offers **Dashed**, **Solid**, and **No border**. You can also choose whether the border fits the text or matches the line height.
+
+In **Editor colors**, select **Light theme** or **Dark theme**, then change **Editing range border** and **Editing range background**. Each theme keeps its own colors. For a visible editing range with **No border**, choose a distinct background color and opacity. Changes preview in the editor; click **Save settings** to keep them.
+
+From top to bottom, dashed border, solid border, and no border with a blue background.
+
+![Editing range styles compared in dark mode](./docs/images/feature-tour-dark/10-editing-styles-comparison.png)
+
+Full screenshots · [Dashed border](./docs/images/feature-tour-dark/09-editing-dashed.png) · [Solid border](./docs/images/feature-tour-dark/09-editing-solid.png) · [No border with a blue background](./docs/images/feature-tour-dark/09-editing-hidden.png)
 
 ---
 
@@ -82,6 +135,8 @@
 3. Restart ComfyUI and search for **Visual Prompt Editor** (`Category: Visual Prompt Editor`).
 
 > Prebuilt frontend assets are included in `web/dist/`. No Node.js installation is required for regular use.
+
+The plugin follows the language selected in ComfyUI's **Settings → Comfy → Locale**. English and Simplified Chinese are included. After upgrading the plugin, restart ComfyUI to load the node translations.
 
 ---
 

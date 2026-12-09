@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "@/i18n";
 import { computed, nextTick, ref, watch } from "vue";
 import {
   X,
@@ -65,7 +66,7 @@ const previewDisplaySrc = computed(() => resolvePreviewThumbSrc(activeItem.value
 const hasMultiple = computed(() => items.value.length > 1);
 const canAppendMore = computed(() => items.value.length < MAX_PREVIEW_IMAGES);
 
-const isSentence = computed(() => props.activeSelection?.kindLabel === "自然语言句子");
+const isSentence = computed(() => props.activeSelection?.kindLabel === t('natural_language_sentence'));
 
 function autoSizeToken() {
   const el = tokenEl.value;
@@ -203,7 +204,7 @@ function onThumbDragEnd() {
       <div
         ref="previewBoxEl"
         tabindex="0"
-        title="左键选中后可 Ctrl+V 粘贴追加图片"
+        :title="t('click_to_select_then_paste_an_image')"
         :class="[
           'vpe-preview-img-wrap group relative w-full min-h-[110px] max-h-[38vh] bg-muted/60 flex items-center justify-center overflow-hidden cursor-pointer outline-none transition-all',
           isPreviewFocused && 'ring-2 ring-inset ring-[var(--vpe-highlight)] bg-[var(--vpe-highlight-soft)]',
@@ -217,7 +218,7 @@ function onThumbDragEnd() {
         <template v-if="previewSrc">
           <img
             :src="previewDisplaySrc || previewSrc"
-            alt="Node Reference Preview"
+            :alt="t('node_reference_images')"
             decoding="async"
             class="max-w-full max-h-[38vh] w-auto h-auto object-contain block"
           />
@@ -235,7 +236,7 @@ function onThumbDragEnd() {
             v-if="hasMultiple"
             type="button"
             class="absolute left-1.5 top-1/2 -translate-y-1/2 size-6 rounded-full bg-background/85 hover:bg-background text-foreground border border-border shadow-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-            title="上一张"
+            :title="t('previous_image_141')"
             @click.stop="stepPreview(-1)"
           >
             <ChevronLeft class="size-3.5" />
@@ -244,7 +245,7 @@ function onThumbDragEnd() {
             v-if="hasMultiple"
             type="button"
             class="absolute right-1.5 top-1/2 -translate-y-1/2 size-6 rounded-full bg-background/85 hover:bg-background text-foreground border border-border shadow-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-            title="下一张"
+            :title="t('next_image_142')"
             @click.stop="stepPreview(1)"
           >
             <ChevronRight class="size-3.5" />
@@ -258,7 +259,7 @@ function onThumbDragEnd() {
               variant="secondary"
               size="icon-sm"
               class="bg-background/85 backdrop-blur-xs border border-border shadow-xs"
-              title="查看大图预览"
+              :title="t('open_full_image_preview')"
               @click.stop="lightboxOpen = true"
             >
               <ZoomIn />
@@ -267,7 +268,7 @@ function onThumbDragEnd() {
               variant="secondary"
               size="icon-sm"
               class="bg-background/85 backdrop-blur-xs border border-border shadow-xs"
-              title="替换当前图片"
+              :title="t('replace_current_image')"
               @click.stop="triggerFilePick('replace')"
             >
               <Upload />
@@ -277,7 +278,7 @@ function onThumbDragEnd() {
               variant="secondary"
               size="icon-sm"
               class="bg-background/85 backdrop-blur-xs border border-border shadow-xs"
-              title="追加一张参考图"
+              :title="t('add_a_reference_image')"
               @click.stop="triggerFilePick('append')"
             >
               <Plus />
@@ -286,7 +287,7 @@ function onThumbDragEnd() {
               variant="secondary"
               size="icon-sm"
               class="bg-background/85 backdrop-blur-xs border border-border shadow-xs hover:text-destructive"
-              title="删除当前图片"
+              :title="t('remove_current_image')"
               @click.stop="requestRemovePreview(safeActiveIndex)"
             >
               <Trash2 />
@@ -294,14 +295,14 @@ function onThumbDragEnd() {
           </div>
         </template>
         <div v-else class="flex flex-col items-center gap-1.5 text-xs text-muted-foreground text-center p-4">
-          <span>节点未设置参考图</span>
+          <span>{{ t('no_node_reference_image') }}</span>
           <Button
             variant="outline"
             size="xs"
             @click.stop="triggerFilePick('append')"
           >
             <Upload />
-            <span>选择图片</span>
+            <span>{{ t('choose_image') }}</span>
           </Button>
         </div>
 
@@ -310,7 +311,7 @@ function onThumbDragEnd() {
           v-if="isPreviewFocused"
           class="absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-md bg-popover/95 border border-primary/40 px-2 py-0.5 text-[11px] text-popover-foreground shadow-sm pointer-events-none whitespace-nowrap"
         >
-          Ctrl+V 粘贴图片到此处
+          {{ t('paste_an_image_here_with_ctrl_v') }}
         </div>
 
         <input
@@ -327,7 +328,7 @@ function onThumbDragEnd() {
       <div class="px-2.5 py-2 flex flex-col gap-2 border-t border-border">
         <div class="flex items-center justify-between gap-2 text-xs text-muted-foreground">
           <span>
-            节点参考图
+            {{ t('node_reference_images') }}
             <span v-if="items.length > 0" class="font-mono text-[11px] opacity-80">
               ({{ items.length }}/{{ MAX_PREVIEW_IMAGES }})
             </span>
@@ -336,10 +337,10 @@ function onThumbDragEnd() {
             v-if="items.length > 0"
             type="button"
             class="text-[11px] px-1.5 py-0.5 rounded transition-colors cursor-pointer border-0 bg-transparent text-muted-foreground hover:text-destructive"
-            title="清空节点所有参考图"
+            :title="t('remove_all_node_reference_images')"
             @click="onClearAllClick"
           >
-            清空
+            {{ t('clear_all') }}
           </button>
         </div>
 
@@ -356,7 +357,7 @@ function onThumbDragEnd() {
                 : 'border-border opacity-80 hover:opacity-100',
               dragOverIndex === idx && dragFromIndex !== idx && 'ring-2 ring-primary/70 scale-95',
             ]"
-            :title="`第 ${idx + 1} 张（拖动可排序）`"
+            :title="t('image_drag_to_reorder', idx + 1)"
             @click="emit('select-preview', idx)"
             @dragstart="onThumbDragStart(idx, $event)"
             @dragover="onThumbDragOver(idx, $event)"
@@ -365,7 +366,7 @@ function onThumbDragEnd() {
           >
             <img
               :src="resolvePreviewThumbSrc(item, 128)"
-              alt="Thumb"
+              alt=""
               decoding="async"
               loading="lazy"
               class="w-full h-full object-cover block pointer-events-none"
@@ -373,7 +374,7 @@ function onThumbDragEnd() {
             <button
               type="button"
               class="absolute top-0.5 right-0.5 size-4 rounded-sm bg-black/75 text-white flex items-center justify-center opacity-0 group-hover/thumb:opacity-100 transition-opacity cursor-pointer border-0 p-0"
-              title="删除此图"
+              :title="t('remove_this_image')"
               @click.stop="requestRemovePreview(idx)"
             >
               <X class="size-2.5" />
@@ -384,7 +385,7 @@ function onThumbDragEnd() {
             v-if="canAppendMore"
             type="button"
             class="aspect-square rounded-md border border-dashed border-border hover:border-ring text-muted-foreground hover:text-foreground flex items-center justify-center transition-colors cursor-pointer bg-muted/30"
-            title="追加一张参考图"
+            :title="t('add_a_reference_image')"
             @click="triggerFilePick('append')"
           >
             <Plus class="size-4" />
@@ -405,14 +406,14 @@ function onThumbDragEnd() {
     <!-- Confirm Remove Single Preview Dialog -->
     <ConfirmDialog
       v-model:open="removeConfirmOpen"
-      title="删除节点参考图？"
+      :title="t('delete_node_reference_image')"
       :description="
         pendingRemoveIndex !== null
-          ? `确定要删除第 ${pendingRemoveIndex + 1} 张节点参考图吗？此操作不可撤销。`
-          : '确定要删除此节点参考图吗？此操作不可撤销。'
+          ? t('permanently_remove_reference_image', pendingRemoveIndex + 1)
+          : t('permanently_remove_this_reference_image')
       "
-      confirm-text="确认删除"
-      cancel-text="取消"
+      :confirm-text="t('confirm_deletion')"
+      :cancel-text="t('cancel')"
       :destructive="true"
       :is-dark="Boolean(isDark)"
       @confirm="confirmRemovePreview"
@@ -421,10 +422,10 @@ function onThumbDragEnd() {
     <!-- Confirm Clear All Dialog -->
     <ConfirmDialog
       v-model:open="clearConfirmOpen"
-      title="清空节点参考图？"
-      :description="`确定要移除当前节点的全部 ${items.length} 张参考图吗？此操作不可撤销。`"
-      confirm-text="确认清空"
-      cancel-text="取消"
+      :title="t('clear_node_reference_images')"
+      :description="t('permanently_remove_all_reference_images_from_this', items.length)"
+      :confirm-text="t('confirm_clear')"
+      :cancel-text="t('cancel')"
       :destructive="true"
       :is-dark="Boolean(isDark)"
       @confirm="emit('clear-all-previews')"
@@ -438,9 +439,9 @@ function onThumbDragEnd() {
       ]"
     >
       <div class="flex items-center justify-between gap-2 shrink-0">
-        <span class="text-xs font-semibold text-foreground">当前选区检查器</span>
+        <span class="text-xs font-semibold text-foreground">{{ t('selection_inspector') }}</span>
         <Badge :variant="activeSelection ? 'default' : 'secondary'">
-          {{ activeSelection ? activeSelection.kindLabel : "未选中" }}
+          {{ activeSelection ? activeSelection.kindLabel : t('nothing_selected') }}
         </Badge>
       </div>
 
@@ -448,7 +449,7 @@ function onThumbDragEnd() {
         ref="tokenEl"
         :value="localTokenValue"
         :disabled="!activeSelection"
-        :placeholder="'点击右侧 Tag 或句子以编辑'"
+        :placeholder="t('click_a_tag_or_sentence_on_the')"
         spellcheck="false"
         :class="[
           'vpe-inspector-token w-full rounded-md border px-2.5 py-1.5 text-xs leading-relaxed font-mono resize-none outline-none transition-colors overflow-y-auto min-h-[44px]',
@@ -477,11 +478,11 @@ function onThumbDragEnd() {
           v-if="llmLoading"
           type="button"
           class="hidden group-hover:inline-flex focus-visible:inline-flex items-center gap-0.5 shrink-0 h-5 px-1.5 rounded-sm text-[11px] font-medium bg-destructive/15 text-destructive hover:bg-destructive hover:text-destructive-foreground transition-colors cursor-pointer border-0"
-          title="取消当前 LLM 调用"
+          :title="t('cancel_current_model_request')"
           @click="emit('cancel-llm')"
         >
           <X class="size-3" />
-          <span>取消</span>
+          <span>{{ t('cancel') }}</span>
         </button>
       </div>
     </div>

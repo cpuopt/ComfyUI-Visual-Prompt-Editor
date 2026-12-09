@@ -1,0 +1,26 @@
+{
+  "VisualPromptEditorNode": {
+    "display_name": "视觉提示词编辑器",
+    "description": "使用参考图、翻译和 AI 助手编辑提示词。",
+    "inputs": {
+      "self_text": {
+        "name": "提示词",
+        "tooltip": "此节点编辑的提示词。"
+      },
+      "separator": {
+        "name": "分隔符",
+        "tooltip": "插入到上游提示词与本节点提示词之间的文本。"
+      },
+      "text": {
+        "name": "上游提示词",
+        "tooltip": "可选，拼接在本节点提示词之前。"
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "提示词",
+        "tooltip": "拼接后的提示词。"
+      }
+    }
+  }
+}

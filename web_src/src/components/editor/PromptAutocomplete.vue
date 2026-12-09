@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "@/i18n";
 import { computed, nextTick, ref, watch } from "vue";
 import { Star } from "@lucide/vue";
 import type { AutocompleteState } from "@/editor/cmEditor";
@@ -237,14 +238,14 @@ watch(
                 variant="secondary"
                 class="text-[10px] px-1.5 py-0 h-4 shrink-0"
               >
-                最近使用
+                {{ t('recent') }}
               </Badge>
               <Badge
                 v-else-if="entry.badge === 'recent_added'"
                 variant="secondary"
                 class="text-[10px] px-1.5 py-0 h-4 shrink-0"
               >
-                最新收藏
+                {{ t('recently_added') }}
               </Badge>
               <Badge
                 v-if="entry.item.use_count > 0"
@@ -262,9 +263,9 @@ watch(
         >
           <span class="flex items-center gap-1 truncate">
             <Star class="size-3 text-amber-500 fill-amber-500 shrink-0" />
-            <span>{{ state.query ? `收藏夹匹配 “${state.query}”` : "收藏夹快捷插入" }}</span>
+            <span>{{ state.query ? t('favorites_matching', state.query) : t('insert_a_favorite') }}</span>
           </span>
-          <span class="shrink-0">↑↓ 选择 · Tab 补全 · Esc 关闭</span>
+          <span class="shrink-0">{{ t('select_tab_apply_esc_close') }}</span>
         </div>
       </template>
 
@@ -331,8 +332,8 @@ watch(
       <div
         class="px-2.5 py-1 border-t border-border bg-muted/40 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground"
       >
-        <span class="truncate">匹配 “{{ state.query }}”</span>
-        <span class="shrink-0">↑↓ 选择 · Tab 补全 · Esc 关闭</span>
+        <span class="truncate">{{ t('matches', state.query) }}</span>
+        <span class="shrink-0">{{ t('select_tab_apply_esc_close') }}</span>
       </div>
       </template>
     </div>

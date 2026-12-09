@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "@/i18n";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Image as ImageIcon,
@@ -61,7 +62,7 @@ const removeConfirmOpen = ref(false);
 const pendingRemoveIndex = ref<number | null>(null);
 
 function requestRemovePreview(index: number) {
-  if (index < 0 || index >= previews.value.length) return;
+  if (index < 0 || index >= props.previews.length) return;
   pendingRemoveIndex.value = index;
   removeConfirmOpen.value = true;
 }
@@ -286,14 +287,14 @@ function onCopyImage() {
     const pngPromise = buildPreviewPngBlob();
     navigator.clipboard
       .write([new ClipboardItem({ "image/png": pngPromise })])
-      .then(() => showToast("已复制图片"))
+      .then(() => showToast(t('copied_image')))
       .catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
-        showToast(`复制失败：${msg.slice(0, 36)}`);
+        showToast(t('copy_failed', msg.slice(0, 36)));
       });
     return;
   }
-  showToast("当前非安全上下文，浏览器禁止写入剪贴板图片");
+  showToast(t('the_browser_blocks_image_copying_in_insecure'));
 }
 
 function onCopySourceUrl() {
@@ -302,18 +303,18 @@ function onCopySourceUrl() {
   if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
     navigator.clipboard
       .writeText(url)
-      .then(() => showToast("已复制图片链接"))
-      .catch(() => showToast("复制链接失败"));
+      .then(() => showToast(t('copied_image_link')))
+      .catch(() => showToast(t('could_not_copy_image_link')));
   }
 }
 
 async function readClipboardAndEmit(mode: "append" | "replace") {
   if (mode === "append" && !canAppendMore.value) {
-    showToast(`最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`);
+    showToast(t('up_to_reference_images_are_supported', MAX_PREVIEW_IMAGES));
     return;
   }
   if (!navigator.clipboard) {
-    showToast("当前环境不支持读取剪贴板");
+    showToast(t('clipboard_access_is_unavailable'));
     return;
   }
   try {
@@ -347,9 +348,9 @@ async function readClipboardAndEmit(mode: "append" | "replace") {
         return;
       }
     }
-    showToast("剪贴板中没有图片或图片链接");
+    showToast(t('no_image_or_image_link_on_the'));
   } catch {
-    showToast("无法读取剪贴板，请直接 Ctrl+V");
+    showToast(t('could_not_read_clipboard_paste_with_ctrl'));
   }
 }
 
@@ -364,7 +365,7 @@ function onFetchUrl() {
   const trimmed = localUrl.value.trim();
   if (!trimmed || props.urlLoading) return;
   if (!canAppendMore.value) {
-    showToast(`最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`);
+    showToast(t('up_to_reference_images_are_supported', MAX_PREVIEW_IMAGES));
     return;
   }
   emit("url-append", trimmed);
@@ -388,7 +389,7 @@ function onPreviewClick(e: MouseEvent) {
 
 function triggerFilePick(mode: "append" | "replace") {
   if (mode === "append" && !canAppendMore.value) {
-    showToast(`最多支持 ${MAX_PREVIEW_IMAGES} 张参考图`);
+    showToast(t('up_to_reference_images_are_supported', MAX_PREVIEW_IMAGES));
     return;
   }
   filePickMode.value = mode;
@@ -464,7 +465,7 @@ onBeforeUnmount(() => {
         <textarea
           :value="selfText"
           spellcheck="false"
-          placeholder="输入提示词，或点击下方 Open Editor 打开完整编辑器..."
+          :placeholder="t('enter_a_prompt_or_select_open_editor')"
           :style="{
             height: isHorizontal ? '100%' : `${promptHeight}px`,
             lineHeight: 'normal',
@@ -481,7 +482,7 @@ onBeforeUnmount(() => {
         <div
           v-if="!isHorizontal"
           class="h-2.5 -mt-0.5 flex items-center justify-center cursor-ns-resize group/handle shrink-0"
-          title="拖动调整提示词输入框高度"
+          :title="t('drag_to_resize_the_prompt_field')"
           @mousedown="startResizePrompt"
         >
           <div class="w-8 h-1 rounded-full bg-border group-hover/handle:bg-ring transition-colors" />
@@ -502,7 +503,7 @@ onBeforeUnmount(() => {
               ref="previewBoxEl"
               tabindex="0"
               :style="!isHorizontal && previewHeight !== null ? { height: `${previewHeight}px` } : undefined"
-              :title="previewSrc ? '左键选中后可 Ctrl+V 粘贴追加图片，右键更多操作' : '左键选中后按 Ctrl+V 粘贴图片，或右键粘贴'"
+              :title="previewSrc ? t('click_to_select_then_paste_with_ctrl') : t('click_to_select_then_paste_with_ctrl_309')"
               :class="[
                 'group relative w-full rounded-lg border border-dashed border-border bg-muted/40 flex items-center justify-center overflow-hidden p-1 cursor-pointer outline-none transition-all hover:border-ring',
                 isPreviewFocused && 'border-solid border-[var(--vpe-highlight)] ring-2 ring-inset ring-[var(--vpe-highlight)] bg-[var(--vpe-highlight-soft)]',
@@ -518,7 +519,7 @@ onBeforeUnmount(() => {
                 <img
                   ref="previewImgEl"
                   :src="previewThumbSrc || previewSrc"
-                  alt="Preview"
+                  :alt="t('reference_image', safeActiveIndex + 1)"
                   decoding="async"
                   loading="lazy"
                   class="w-full h-full max-w-full max-h-full object-contain block rounded-sm"
@@ -538,7 +539,7 @@ onBeforeUnmount(() => {
                   v-if="hasMultiple"
                   type="button"
                   class="absolute left-1 top-1/2 -translate-y-1/2 size-6 rounded-full bg-background/80 hover:bg-background text-foreground border border-border shadow-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                  title="上一张"
+                  :title="t('previous_image_141')"
                   @click.stop="stepPreview(-1)"
                 >
                   <ChevronLeft class="size-3.5" />
@@ -547,7 +548,7 @@ onBeforeUnmount(() => {
                   v-if="hasMultiple"
                   type="button"
                   class="absolute right-1 top-1/2 -translate-y-1/2 size-6 rounded-full bg-background/80 hover:bg-background text-foreground border border-border shadow-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                  title="下一张"
+                  :title="t('next_image_142')"
                   @click.stop="stepPreview(1)"
                 >
                   <ChevronRight class="size-3.5" />
@@ -561,7 +562,7 @@ onBeforeUnmount(() => {
                     variant="secondary"
                     size="icon-sm"
                     class="bg-background/85 backdrop-blur-xs border border-border shadow-xs"
-                    title="查看大图预览"
+                    :title="t('open_full_image_preview')"
                     @click.stop="lightboxOpen = true"
                   >
                     <ZoomIn />
@@ -570,7 +571,7 @@ onBeforeUnmount(() => {
                     variant="secondary"
                     size="icon-sm"
                     class="bg-background/85 backdrop-blur-xs border border-border shadow-xs"
-                    title="替换当前图片"
+                    :title="t('replace_current_image')"
                     @click.stop="triggerFilePick('replace')"
                   >
                     <Upload />
@@ -580,7 +581,7 @@ onBeforeUnmount(() => {
                     variant="secondary"
                     size="icon-sm"
                     class="bg-background/85 backdrop-blur-xs border border-border shadow-xs"
-                    title="追加一张参考图"
+                    :title="t('add_a_reference_image')"
                     @click.stop="triggerFilePick('append')"
                   >
                     <Plus />
@@ -594,7 +595,7 @@ onBeforeUnmount(() => {
               >
                 <ImageIcon class="size-5 opacity-60" />
                 <span class="text-[11.5px] leading-snug">
-                  {{ previewStatus || "点击后 Ctrl+V 粘贴图片，或输入下方链接" }}
+                  {{ previewStatus || t('click_and_paste_with_ctrl_v_or') }}
                 </span>
                 <Button
                   variant="outline"
@@ -603,7 +604,7 @@ onBeforeUnmount(() => {
                   @click.stop="triggerFilePick('append')"
                 >
                   <Upload />
-                  <span>选择图片</span>
+                  <span>{{ t('choose_image') }}</span>
                 </Button>
               </div>
 
@@ -617,7 +618,7 @@ onBeforeUnmount(() => {
                 v-else-if="isPreviewFocused"
                 class="absolute bottom-1.5 left-1/2 -translate-x-1/2 rounded-md bg-popover/95 border border-primary/40 px-2 py-0.5 text-[11px] text-popover-foreground shadow-sm pointer-events-none whitespace-nowrap"
               >
-                Ctrl+V 粘贴图片到此处
+                {{ t('paste_an_image_here_with_ctrl_v') }}
               </div>
 
               <input
@@ -634,35 +635,35 @@ onBeforeUnmount(() => {
           <ContextMenuContent :dark="true" class="min-w-[156px]">
             <ContextMenuItem :disabled="!previewSrc" @select="onCopyImage">
               <Copy />
-              <span>复制当前图片</span>
+              <span>{{ t('copy_current_image') }}</span>
             </ContextMenuItem>
             <ContextMenuItem
               v-if="activeItem?.source_url"
               @select="onCopySourceUrl"
             >
               <LinkIcon />
-              <span>复制图片链接</span>
+              <span>{{ t('copy_image_link') }}</span>
             </ContextMenuItem>
             <ContextMenuItem
               v-if="hasClipboardContent && canAppendMore"
               @select="readClipboardAndEmit('append')"
             >
               <ClipboardPaste />
-              <span>粘贴追加新图</span>
+              <span>{{ t('paste_as_new_image') }}</span>
             </ContextMenuItem>
             <ContextMenuItem
               v-if="hasClipboardContent && previews.length > 0"
               @select="readClipboardAndEmit('replace')"
             >
               <ClipboardPaste />
-              <span>粘贴替换当前图</span>
+              <span>{{ t('paste_over_current_image') }}</span>
             </ContextMenuItem>
             <ContextMenuItem
               v-if="hasMultiple && safeActiveIndex > 0"
               @select="emit('set-cover-preview', safeActiveIndex)"
             >
               <Star />
-              <span>设为第一张</span>
+              <span>{{ t('move_to_first_position') }}</span>
             </ContextMenuItem>
             <div class="h-px bg-border my-1" />
             <ContextMenuItem
@@ -671,7 +672,7 @@ onBeforeUnmount(() => {
               @select="requestRemovePreview(safeActiveIndex)"
             >
               <Trash2 />
-              <span>{{ hasMultiple ? "删除当前图" : "清除" }}</span>
+              <span>{{ hasMultiple ? t('delete_current_image') : t('clear') }}</span>
             </ContextMenuItem>
             <ContextMenuItem
               v-if="hasMultiple"
@@ -679,7 +680,7 @@ onBeforeUnmount(() => {
               @select="clearConfirmOpen = true"
             >
               <Trash2 />
-              <span>清空全部 ({{ previews.length }})</span>
+              <span>{{ t('clear_all_images', previews.length) }}</span>
             </ContextMenuItem>
           </ContextMenuContent>
         </ContextMenu>
@@ -699,12 +700,12 @@ onBeforeUnmount(() => {
                 ? 'border-[var(--vpe-highlight)] ring-1 ring-[var(--vpe-highlight)]'
                 : 'border-border opacity-75 hover:opacity-100',
             ]"
-            :title="`参考图 ${idx + 1}`"
+            :title="t('reference_image', idx + 1)"
             @click.stop="emit('select-preview', idx)"
           >
             <img
               :src="resolvePreviewThumbSrc(item, 96)"
-              alt="Thumb"
+              alt=""
               decoding="async"
               loading="lazy"
               class="w-full h-full object-cover block"
@@ -712,7 +713,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="absolute top-0 right-0 size-3.5 bg-black/75 text-white flex items-center justify-center opacity-0 group-hover/thumb:opacity-100 transition-opacity cursor-pointer border-0 p-0"
-              title="删除此图"
+              :title="t('remove_this_image')"
               @click.stop="requestRemovePreview(idx)"
             >
               <X class="size-2.5" />
@@ -722,7 +723,7 @@ onBeforeUnmount(() => {
             v-if="canAppendMore"
             type="button"
             class="size-8 rounded border border-dashed border-border hover:border-ring text-muted-foreground hover:text-foreground flex items-center justify-center shrink-0 transition-colors cursor-pointer bg-muted/30"
-            title="追加一张参考图"
+            :title="t('add_a_reference_image')"
             @click.stop="triggerFilePick('append')"
           >
             <Plus class="size-3.5" />
@@ -732,7 +733,7 @@ onBeforeUnmount(() => {
         <div
           v-if="!isHorizontal"
           class="h-2.5 -mt-0.5 flex items-center justify-center cursor-ns-resize group/handle shrink-0"
-          title="拖动调整图片预览区域高度"
+          :title="t('drag_to_resize_the_preview')"
           @mousedown="startResizePreview"
         >
           <div class="w-8 h-1 rounded-full bg-border group-hover/handle:bg-ring transition-colors" />
@@ -747,7 +748,7 @@ onBeforeUnmount(() => {
         v-model="localUrl"
         type="text"
         :disabled="urlLoading || !canAppendMore"
-        :placeholder="canAppendMore ? '输入图片链接追加参考图...' : `已达上限 (${MAX_PREVIEW_IMAGES} 张)`"
+        :placeholder="canAppendMore ? t('enter_an_image_url_to_add_a') : t('limit_reached_images', MAX_PREVIEW_IMAGES)"
         style="background-color: var(--comfy-input-bg, var(--background));"
         :class="[
           'flex-1 min-w-0 h-7 rounded-md border border-input px-2.5 text-xs text-foreground placeholder:text-muted-foreground shadow-xs outline-none focus-visible:ring-1 focus-visible:ring-ring select-text',
@@ -760,16 +761,16 @@ onBeforeUnmount(() => {
         size="sm"
         class="h-7 px-2.5 text-xs shrink-0"
         :disabled="!localUrl.trim() || urlLoading || !canAppendMore"
-        title="从链接获取并追加一张参考图"
+        :title="t('add_a_reference_image_from_a_url')"
         @click="onFetchUrl"
       >
-        {{ urlLoading ? "获取中..." : "获取" }}
+        {{ urlLoading ? t('fetching_image') : t('fetch') }}
       </Button>
     </div>
 
     <!-- 4. Separator Input Row -->
     <div class="flex items-center gap-2 shrink-0">
-      <span class="text-[11px] font-medium text-muted-foreground shrink-0">分隔符</span>
+      <span class="text-[11px] font-medium text-muted-foreground shrink-0">{{ t('separator') }}</span>
       <input
         type="text"
         :value="separator"
@@ -789,7 +790,7 @@ onBeforeUnmount(() => {
       @click="emit('open-editor')"
     >
       <ExternalLink />
-      <span>Open Editor</span>
+      <span>{{ t('open_editor') }}</span>
     </Button>
 
     <!-- Full-Screen Multi-Image Gallery Lightbox -->
@@ -804,14 +805,14 @@ onBeforeUnmount(() => {
     <!-- Confirm Remove Single Preview Dialog -->
     <ConfirmDialog
       v-model:open="removeConfirmOpen"
-      title="删除节点参考图？"
+      :title="t('delete_node_reference_image')"
       :description="
         pendingRemoveIndex !== null
-          ? `确定要删除第 ${pendingRemoveIndex + 1} 张节点参考图吗？此操作不可撤销。`
-          : '确定要删除此节点参考图吗？此操作不可撤销。'
+          ? t('permanently_remove_reference_image', pendingRemoveIndex + 1)
+          : t('permanently_remove_this_reference_image')
       "
-      confirm-text="确认删除"
-      cancel-text="取消"
+      :confirm-text="t('confirm_deletion')"
+      :cancel-text="t('cancel')"
       :destructive="true"
       :is-dark="true"
       @confirm="confirmRemovePreview"
@@ -820,10 +821,10 @@ onBeforeUnmount(() => {
     <!-- Confirm Clear All Dialog -->
     <ConfirmDialog
       v-model:open="clearConfirmOpen"
-      title="清空节点参考图？"
-      :description="`确定要移除当前节点的全部 ${previews.length} 张参考图吗？此操作不可撤销。`"
-      confirm-text="确认清空"
-      cancel-text="取消"
+      :title="t('clear_node_reference_images')"
+      :description="t('permanently_remove_all_reference_images_from_this', previews.length)"
+      :confirm-text="t('confirm_clear')"
+      :cancel-text="t('cancel')"
       :destructive="true"
       :is-dark="true"
       @confirm="emit('clear-all-previews')"

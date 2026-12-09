@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "@/i18n";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight, X } from "@lucide/vue";
 import type { VpePreviewItem } from "@/types";
@@ -78,7 +79,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
       <div class="relative max-w-[92vw] max-h-[82vh] flex items-center justify-center">
         <img
           :src="currentSrc"
-          alt="Full Preview"
+          :alt="t('image', currentIndex + 1)"
           class="max-w-[90vw] max-h-[80vh] w-auto h-auto object-contain rounded-lg border border-border shadow-2xl block bg-background/40"
         />
 
@@ -95,7 +96,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
           variant="secondary"
           size="icon"
           class="absolute -top-3 -right-3 rounded-full shadow-lg border border-border"
-          title="关闭预览 (Esc)"
+          :title="t('close_preview_esc')"
           @click="close"
         >
           <X />
@@ -107,7 +108,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
           variant="secondary"
           size="icon"
           class="absolute left-3 top-1/2 -translate-y-1/2 rounded-full bg-background/85 backdrop-blur-xs border border-border shadow-md opacity-85 hover:opacity-100"
-          title="上一张 (←)"
+          :title="t('previous_image')"
           @click.stop="goTo(currentIndex - 1)"
         >
           <ChevronLeft />
@@ -117,7 +118,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
           variant="secondary"
           size="icon"
           class="absolute right-3 top-1/2 -translate-y-1/2 rounded-full bg-background/85 backdrop-blur-xs border border-border shadow-md opacity-85 hover:opacity-100"
-          title="下一张 (→)"
+          :title="t('next_image')"
           @click.stop="goTo(currentIndex + 1)"
         >
           <ChevronRight />
@@ -140,12 +141,12 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
               ? 'border-[var(--vpe-highlight)] opacity-100 scale-105'
               : 'border-transparent opacity-60 hover:opacity-95',
           ]"
-          :title="`第 ${idx + 1} 张`"
+          :title="t('image', idx + 1)"
           @click="goTo(idx)"
         >
           <img
             :src="resolvePreviewThumbSrc(item, 128)"
-            alt="Thumb"
+            alt=""
             decoding="async"
             class="w-full h-full object-cover block"
           />

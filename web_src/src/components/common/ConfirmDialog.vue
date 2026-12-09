@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { t } from "@/i18n";
 import { onBeforeUnmount, onMounted } from "vue";
 import Button from "@/components/ui/button/Button.vue";
 
@@ -14,8 +15,6 @@ const props = withDefaults(
   }>(),
   {
     description: "",
-    confirmText: "确定",
-    cancelText: "取消",
     destructive: false,
     isDark: true,
   }
@@ -77,14 +76,14 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
 
         <div class="flex items-center justify-end gap-2 pt-1">
           <Button variant="outline" size="sm" @click="close">
-            {{ cancelText }}
+            {{ cancelText ?? t('cancel') }}
           </Button>
           <Button
             :variant="destructive ? 'destructive' : 'default'"
             size="sm"
             @click="handleConfirm"
           >
-            {{ confirmText }}
+            {{ confirmText ?? t('confirm') }}
           </Button>
         </div>
       </div>

@@ -1,0 +1,26 @@
+{
+  "VisualPromptEditorNode": {
+    "display_name": "Visual Prompt Editor",
+    "description": "Edit prompts with reference images, translation, and an AI assistant.",
+    "inputs": {
+      "self_text": {
+        "name": "Prompt",
+        "tooltip": "Prompt text edited by this node."
+      },
+      "separator": {
+        "name": "Separator",
+        "tooltip": "Text inserted between the upstream prompt and this node’s prompt."
+      },
+      "text": {
+        "name": "Upstream prompt",
+        "tooltip": "Optional text to prepend."
+      }
+    },
+    "outputs": {
+      "0": {
+        "name": "Prompt",
+        "tooltip": "The combined prompt."
+      }
+    }
+  }
+}

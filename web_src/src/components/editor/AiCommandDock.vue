@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { t } from "@/i18n";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   Sparkles,
   PenLine,
@@ -18,23 +19,23 @@ import Button from "@/components/ui/button/Button.vue";
 import Badge from "@/components/ui/badge/Badge.vue";
 import Card from "@/components/ui/card/Card.vue";
 
-const PRESET_MODE_LABELS: Record<LLMPresetId, string> = {
-  local_rewrite: "修改",
-  image_reverse_infer: "反推",
-};
+const PRESET_MODE_LABELS = computed<Record<LLMPresetId, string>>(() => ({
+  local_rewrite: t('edit'),
+  image_reverse_infer: t('reverse_prompt'),
+}));
 
-const PRESET_LIST: Array<{ id: LLMPresetId; label: string; placeholder: string }> = [
+const PRESET_LIST = computed<Array<{ id: LLMPresetId; label: string; placeholder: string }>>(() => [
   {
     id: "local_rewrite",
-    label: "修改",
-    placeholder: "输入修改、润色要求或中文画面描述（针对当前选中范围或整段提示词，也可粘贴图片反推）…",
+    label: t('edit'),
+    placeholder: t('describe_your_edits_or_the_scene_applies'),
   },
   {
     id: "image_reverse_infer",
-    label: "反推",
-    placeholder: "可选反推侧重点（可直接 Ctrl+V 粘贴剪贴板图片，或勾选使用节点参考图）…",
+    label: t('reverse_prompt'),
+    placeholder: t('optionally_describe_what_to_focus_on_paste'),
   },
-];
+]);
 
 const DOCK_HEIGHT_STORAGE_KEY = "vpe_ai_dock_height";
 const MIN_DOCK_HEIGHT = 96;
@@ -88,13 +89,13 @@ try {
 defineExpose({ dockWrapEl, focusInput: () => inputEl.value?.focus() });
 
 function currentPlaceholder(): string {
-  return PRESET_LIST.find((p) => p.id === props.activePreset)?.placeholder ?? PRESET_LIST[0].placeholder;
+  return PRESET_LIST.value.find((p) => p.id === props.activePreset)?.placeholder ?? PRESET_LIST.value[0].placeholder;
 }
 
 function onFileChange() {
   const f = fileInputEl.value?.files?.[0];
   if (f) {
-    emit("attach-vision-file", f, "已上传反推专用图片");
+    emit("attach-vision-file", f, t('uploaded_image_for_reverse_prompting'));
   }
   if (fileInputEl.value) {
     fileInputEl.value.value = "";
@@ -124,7 +125,7 @@ function onPaste(e: ClipboardEvent) {
   if (imageFile) {
     e.preventDefault();
     e.stopPropagation();
-    emit("attach-vision-file", imageFile, "已从剪贴板粘贴反推图片");
+    emit("attach-vision-file", imageFile, t('pasted_image_for_reverse_prompting'));
   }
 }
 
@@ -232,8 +233,8 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
         >{{ part.value }}</span>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
-        <Button variant="outline" size="sm" @click="emit('discard-diff')">丢弃</Button>
-        <Button variant="default" size="sm" @click="emit('apply-diff')">应用</Button>
+        <Button variant="outline" size="sm" @click="emit('discard-diff')">{{ t('discard') }}</Button>
+        <Button variant="default" size="sm" @click="emit('apply-diff')">{{ t('apply') }}</Button>
       </div>
     </Card>
 
@@ -247,7 +248,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
       <!-- Top-edge vertical resize handle -->
       <div
         class="group absolute inset-x-3 -top-1.5 h-3 cursor-ns-resize z-10 flex items-center justify-center select-none"
-        title="上下拖动调整 AI 区域高度（双击恢复默认）"
+        :title="t('drag_to_resize_the_ai_panel_double')"
         @mousedown="onDockResizeMouseDown"
         @dblclick="onDockResizeReset"
       >
@@ -291,13 +292,13 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
             :disabled="llmLoading"
             :title="
               activeCustomPreset
-                ? `当前已加载预设：${activeCustomPreset.name}（点击切换或清除）`
-                : '加载自定义提示词预设'
+                ? t('preset_loaded_click_to_change_or_clear', activeCustomPreset.name)
+                : t('load_a_custom_prompt_preset')
             "
             @click.stop="!llmLoading && (dropdownOpen = !dropdownOpen)"
           >
             <span class="truncate">
-              {{ activeCustomPreset ? activeCustomPreset.name : "加载预设" }}
+              {{ activeCustomPreset ? activeCustomPreset.name : t('load_preset') }}
             </span>
             <ChevronDown class="size-3.5 shrink-0" />
           </Button>
@@ -310,7 +311,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
               v-if="customPresets.length === 0"
               class="px-2 py-2 text-xs text-muted-foreground text-center"
             >
-              暂无自定义预设
+              {{ t('no_custom_presets') }}
             </div>
             <button
               v-for="preset in customPresets"
@@ -322,13 +323,13 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
                   ? 'bg-accent text-accent-foreground font-medium'
                   : 'bg-transparent text-popover-foreground hover:bg-accent hover:text-accent-foreground',
               ]"
-              :title="preset.instruction ? `默认指令：${preset.instruction}` : preset.name"
+              :title="preset.instruction ? t('default_instruction', preset.instruction) : preset.name"
               @click="
                 emit('load-custom-preset', preset);
                 dropdownOpen = false;
               "
             >
-              <Badge variant="secondary">{{ PRESET_MODE_LABELS[preset.preset_id] || "修改" }}</Badge>
+              <Badge variant="secondary">{{ PRESET_MODE_LABELS[preset.preset_id] || t('edit') }}</Badge>
               <span class="truncate flex-1">{{ preset.name }}</span>
             </button>
 
@@ -342,7 +343,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
                   dropdownOpen = false;
                 "
               >
-                恢复默认（取消已加载预设）
+                {{ t('clear_preset_and_restore_default') }}
               </button>
             </template>
 
@@ -356,7 +357,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
               "
             >
               <Settings class="size-3.5" />
-              <span>管理预设与系统提示词...</span>
+              <span>{{ t('manage_presets_and_system_prompts') }}</span>
             </button>
           </div>
         </div>
@@ -379,17 +380,17 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
               class="accent-primary rounded-xs cursor-pointer disabled:cursor-not-allowed"
               @change="emit('update:useNodePreview', ($event.target as HTMLInputElement).checked)"
             />
-            <span>使用节点参考图</span>
+            <span>{{ t('use_node_reference_image') }}</span>
           </label>
           <Button
             variant="outline"
             size="xs"
             :disabled="llmLoading"
-            title="为本次 AI 反推单独上传一张图片（也可直接在下方输入框粘贴图片）"
+            :title="t('upload_an_image_for_this_request_or')"
             @click="fileInputEl?.click()"
           >
             <Upload />
-            <span>上传图片</span>
+            <span>{{ t('upload_image') }}</span>
           </Button>
           <input
             ref="fileInputEl"
@@ -405,7 +406,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
           variant="ghost"
           size="icon-sm"
           class="ml-auto"
-          title="折叠 AI 助手栏"
+          :title="t('collapse_ai_assistant')"
           @click="emit('update:collapsed', true)"
         >
           <ChevronDown />
@@ -419,12 +420,12 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
       >
         <img
           :src="tempImageUri"
-          alt="Uploaded Vision Reference"
+          :alt="t('uploaded_image_for_reverse_prompting')"
           class="h-11 max-w-[80px] w-auto rounded-md object-contain bg-muted border border-border block"
         />
         <Button variant="outline" size="xs" :disabled="llmLoading" @click="emit('clear-vision-image')">
           <X />
-          <span>清除</span>
+          <span>{{ t('clear') }}</span>
         </Button>
       </div>
 
@@ -453,7 +454,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
           size="icon"
           class="self-end shrink-0"
           :disabled="llmLoading"
-          :title="llmLoading ? '正在调用 LLM，请在左下角状态栏 hover 取消' : '执行 AI 辅助 (Enter，Shift+Enter 换行)'"
+          :title="llmLoading ? t('waiting_for_the_model_hover_over_the') : t('run_ai_assistant_enter_to_run_shift')"
           @click="emit('run-llm')"
         >
           <Loader2 v-if="llmLoading" class="animate-spin" />
@@ -471,7 +472,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
       @click="emit('update:collapsed', false)"
     >
       <Sparkles class="size-3.5" />
-      <span>展开 AI 辅助编辑</span>
+      <span>{{ t('expand_ai_assistant') }}</span>
       <ChevronUp class="size-3.5" />
     </Button>
   </div>
