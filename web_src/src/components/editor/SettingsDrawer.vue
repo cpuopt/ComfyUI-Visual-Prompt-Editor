@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { t } from "@/i18n";
-import { computed, ref, watch } from "vue";
-import { X, RefreshCw, RotateCcw } from "@lucide/vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { PanelRightClose, RotateCcw } from "@lucide/vue";
+import ProviderSettings from "./ProviderSettings.vue";
+import { modelGroups, providersFor } from "@/ai/providers";
+import type { LlmProvider } from "@/types";
 import type { VpeApiClient } from "@/api/client";
 import {
   DEFAULT_DARK_COLOR_PREVIEW,
@@ -16,6 +19,8 @@ import {
 } from "@/types";
 import Button from "@/components/ui/button/Button.vue";
 import Input from "@/components/ui/input/Input.vue";
+import ModelSelect from "@/components/common/ModelSelect.vue";
+import PluginSelect from "@/components/common/PluginSelect.vue";
 import Textarea from "@/components/ui/textarea/Textarea.vue";
 import Badge from "@/components/ui/badge/Badge.vue";
 import Tabs from "@/components/ui/tabs/Tabs.vue";
@@ -44,6 +49,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  (e: "header-mousedown", event: MouseEvent): void;
   (e: "update:open", value: boolean): void;
   (e: "update:activeTab", value: string): void;
   (e: "preview-appearance", value: EditorAppearanceConfig): void;
@@ -135,6 +141,10 @@ const appearance = ref<EditorAppearanceConfig>({
 });
 const editingColorTheme = ref<"light" | "dark">(props.isDark ? "dark" : "light");
 let syncingFromConfig = false;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let saving: Promise<boolean> | null = null;
+let pendingSave = false;
+let draftVersion = 0;
 
 const activeColorPalette = computed<EditorColorPalette>(() => {
   if (!appearance.value.colors) {
@@ -258,13 +268,13 @@ const autoTranslateOnExit = ref(true);
 const thirdPartyUrl = ref("");
 const transApiKey = ref("");
 
-const llmBaseUrl = ref("");
-const llmApiKey = ref("");
+const providers = ref<LlmProvider[]>([]);
+const providerKeys = ref<Record<string, string>>({});
+const choices = computed(() => modelGroups(providers.value).flatMap(g => g.items.map(i => i.value)));
 const llmModel = ref("");
 const llmVisionModel = ref("");
-const availableModels = ref<string[]>([]);
-const fetchingModels = ref(false);
-const fetchModelsHint = ref(t('fetch_list_from_base_url'));
+const llmStream = ref(true);
+const llmTimeoutSeconds = ref(180);
 
 const activeSysMode = ref<LLMPresetId>("local_rewrite");
 const defaultSysPrompts = ref<Record<LLMPresetId, string>>({
@@ -272,6 +282,14 @@ const defaultSysPrompts = ref<Record<LLMPresetId, string>>({
   image_reverse_infer: "",
 });
 const draftSysPrompts = ref<Record<LLMPresetId, string>>({
+  local_rewrite: "",
+  image_reverse_infer: "",
+});
+const defaultUserPrompts = ref<Record<LLMPresetId, string>>({
+  local_rewrite: "",
+  image_reverse_infer: "",
+});
+const draftUserPrompts = ref<Record<LLMPresetId, string>>({
   local_rewrite: "",
   image_reverse_infer: "",
 });
@@ -307,6 +325,9 @@ function syncFromConfig(cfg: PublicConfig) {
   favRecentUsedCount.value = Math.max(0, Number(cfg.favorites?.recent_used_count ?? 1) || 0);
   favRecentAddedCount.value = Math.max(0, Number(cfg.favorites?.recent_added_count ?? 1) || 0);
   appearance.value = {
+    focus_glow_color: cfg.editor_appearance?.focus_glow_color ?? DEFAULT_EDITOR_APPEARANCE.focus_glow_color,
+    focus_glow_strength: cfg.editor_appearance?.focus_glow_strength ?? DEFAULT_EDITOR_APPEARANCE.focus_glow_strength,
+    focus_glow_radius: cfg.editor_appearance?.focus_glow_radius ?? DEFAULT_EDITOR_APPEARANCE.focus_glow_radius,
     highlight_active_line:
       cfg.editor_appearance?.highlight_active_line ??
       DEFAULT_EDITOR_APPEARANCE.highlight_active_line,
@@ -363,12 +384,15 @@ function syncFromConfig(cfg: PublicConfig) {
   autoTranslateOnExit.value = cfg.translation.auto_translate_on_exit;
   thirdPartyUrl.value = cfg.translation.third_party_url || "";
 
-  llmBaseUrl.value = cfg.llm.base_url;
+  providers.value = providersFor(cfg.llm).map(p => ({ ...p, models: [...p.models] }));
+  providerKeys.value = {};
   llmModel.value = cfg.llm.model;
   llmVisionModel.value = cfg.llm.vision_model;
-  if (availableModels.value.length === 0 && cfg.llm.model) {
-    availableModels.value = [cfg.llm.model];
-  }
+  llmStream.value = cfg.llm.stream ?? true;
+  llmTimeoutSeconds.value =
+    Number.isFinite(Number(cfg.llm.timeout_seconds)) && Number(cfg.llm.timeout_seconds) >= 5
+      ? Math.round(Number(cfg.llm.timeout_seconds))
+      : 180;
 
   defaultSysPrompts.value = {
     local_rewrite: cfg.llm.default_system_prompts?.local_rewrite || "",
@@ -380,6 +404,16 @@ function syncFromConfig(cfg: PublicConfig) {
     image_reverse_infer:
       cfg.llm.system_prompts?.image_reverse_infer || defaultSysPrompts.value.image_reverse_infer,
   };
+  defaultUserPrompts.value = {
+    local_rewrite: cfg.llm.default_user_prompts?.local_rewrite || "",
+    image_reverse_infer: cfg.llm.default_user_prompts?.image_reverse_infer || "",
+  };
+  draftUserPrompts.value = {
+    local_rewrite:
+      cfg.llm.user_prompts?.local_rewrite ?? defaultUserPrompts.value.local_rewrite,
+    image_reverse_infer:
+      cfg.llm.user_prompts?.image_reverse_infer ?? defaultUserPrompts.value.image_reverse_infer,
+  };
   draftCustomPresets.value = (cfg.llm.custom_presets ?? []).map((p) => ({
     ...p,
     preset_id: normalizeMode(p.preset_id),
@@ -389,7 +423,9 @@ function syncFromConfig(cfg: PublicConfig) {
 
 watch(
   () => props.config,
-  (cfg) => syncFromConfig(cfg),
+  (cfg) => {
+    if (!saving && !pendingSave) syncFromConfig(cfg);
+  },
   { immediate: true, deep: true }
 );
 
@@ -397,7 +433,7 @@ watch(
   () => props.open,
   (isOpen) => {
     if (isOpen) {
-      syncFromConfig(props.config);
+      if (!saving && !pendingSave) syncFromConfig(props.config);
       editingColorTheme.value = props.isDark ? "dark" : "light";
     }
   }
@@ -422,7 +458,7 @@ watch(
       },
     });
   },
-  { deep: true }
+  { deep: true, flush: "sync" }
 );
 
 async function onSyncDict() {
@@ -436,28 +472,10 @@ async function onSyncDict() {
   }
 }
 
-async function onFetchModels() {
-  fetchingModels.value = true;
-  fetchModelsHint.value = t('fetching');
-  try {
-    const models = await props.api.fetchLlmModels(
-      llmBaseUrl.value.trim(),
-      llmApiKey.value.trim() || undefined
-    );
-    availableModels.value = models;
-    fetchModelsHint.value = t('fetched_models', models.length);
-    emit("status", t('fetched_available_models', models.length));
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : t('could_not_fetch_models');
-    fetchModelsHint.value = t('fetch_failed');
-    emit("status", t('could_not_fetch_models_210', msg));
-  } finally {
-    fetchingModels.value = false;
-  }
-}
 
 function onResetSysPrompt() {
   draftSysPrompts.value[activeSysMode.value] = defaultSysPrompts.value[activeSysMode.value] || "";
+  draftUserPrompts.value[activeSysMode.value] = defaultUserPrompts.value[activeSysMode.value] || "";
   emit("status", t('restored_default_system_prompt_for_save_settings', MODE_LABELS.value[activeSysMode.value]));
 }
 
@@ -478,15 +496,8 @@ function onEditPreset(p: CustomLLMPreset) {
 }
 
 async function persistCustomPresets(statusMsg: string) {
-  try {
-    const updated = await props.api.updateConfig({
-      llm: { custom_presets: draftCustomPresets.value },
-    });
-    emit("config-updated", updated);
-    emit("status", statusMsg);
-  } catch (err: unknown) {
-    emit("status", err instanceof Error ? t('could_not_save_preset', err.message) : t('could_not_save_preset_213'));
-  }
+  await flushAutoSave();
+  if (!pendingSave && !saving) emit("status", statusMsg);
 }
 
 function onDeletePreset(p: CustomLLMPreset) {
@@ -529,8 +540,7 @@ function onSaveCustomPreset() {
   }
 }
 
-async function onSaveAll() {
-  try {
+function buildSettingsPatch(): Record<string, unknown> {
     const patch: Record<string, unknown> = {
       dict_url: dictUrl.value.trim(),
       replace_underscore_with_space: replaceUnderscore.value,
@@ -553,16 +563,23 @@ async function onSaveAll() {
         third_party_url: thirdPartyUrl.value.trim(),
       },
       llm: {
-        base_url: llmBaseUrl.value.trim(),
+        providers: providers.value.map(({ id, type, name, base_url, models, efforts }) => ({
+          id, type: type ?? "openai", name: name.trim(), base_url: base_url.trim(), models: [...models],
+          efforts: Object.fromEntries(models.filter(m => Array.isArray(efforts?.[m])).map(m => [m, efforts![m]])),
+        })),
         model: llmModel.value.trim(),
         vision_model: llmVisionModel.value.trim(),
+        stream: llmStream.value,
+        timeout_seconds: Math.max(5, Math.round(Number(llmTimeoutSeconds.value) || 180)),
         system_prompts: { ...draftSysPrompts.value },
-        custom_presets: draftCustomPresets.value,
+        user_prompts: { ...draftUserPrompts.value },
+        custom_presets: draftCustomPresets.value.map((preset) => ({ ...preset })),
       },
     };
-    const secretsPatch: Record<string, string> = {};
-    if (llmApiKey.value.trim()) {
-      secretsPatch.llm_api_key = llmApiKey.value.trim();
+    const secretsPatch: Record<string, unknown> = {};
+    const keys = Object.entries(providerKeys.value).filter(([, value]) => value.trim());
+    if (keys.length) {
+      secretsPatch.provider_keys = Object.fromEntries(keys);
     }
     if (transApiKey.value.trim()) {
       secretsPatch.translation_api_key = transApiKey.value.trim();
@@ -570,14 +587,123 @@ async function onSaveAll() {
     if (Object.keys(secretsPatch).length > 0) {
       patch.secrets = secretsPatch;
     }
-    const updated = await props.api.updateConfig(patch);
-    emit("config-updated", updated);
-    llmApiKey.value = "";
-    transApiKey.value = "";
-    emit("status", t('settings_saved'));
-    emit("update:open", false);
+    return patch;
+}
+
+watch(choices, (values) => {
+  if (syncingFromConfig) return;
+  if (!values.includes(llmModel.value)) llmModel.value = values[0] || "";
+  if (!values.includes(llmVisionModel.value)) llmVisionModel.value = "";
+}, { flush: "sync" });
+
+async function flushAutoSave(): Promise<boolean> {
+  clearTimeout(saveTimer);
+  if (saving) return saving;
+  if (!pendingSave) return true;
+  saving = savePendingSettings();
+  try {
+    return await saving;
+  } finally {
+    saving = null;
+  }
+}
+
+async function savePendingSettings() {
+  try {
+    while (pendingSave) {
+      pendingSave = false;
+      const version = draftVersion;
+      const updated = await props.api.updateConfig(buildSettingsPatch());
+      // A slow response must never replace edits made while it was in flight.
+      emit("config-updated", updated);
+      await nextTick();
+      if (version === draftVersion) {
+        for (const p of providers.value) {
+          p.key_masked = updated.llm.providers?.find(row => row.id === p.id)?.key_masked;
+        }
+      }
+      if (version === draftVersion) emit("status", t('settings_saved'));
+    }
+    return true;
   } catch (err: unknown) {
+    pendingSave = true;
     emit("status", err instanceof Error ? t('could_not_save', err.message) : t('could_not_save_220'));
+    return false;
+  }
+}
+
+watch(
+  () => buildSettingsPatch(),
+  () => {
+    if (syncingFromConfig) return;
+    draftVersion++;
+    pendingSave = true;
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => void flushAutoSave(), 350);
+  },
+  { deep: true, flush: "sync" }
+);
+
+watch(() => props.open, (open) => {
+  if (!open) void flushAutoSave();
+});
+onBeforeUnmount(() => { void flushAutoSave(); });
+const SETTINGS_DRAWER_WIDTH_KEY = "vpe_settings_drawer_width";
+const DEFAULT_DRAWER_WIDTH = 390;
+const MIN_DRAWER_WIDTH = 320;
+
+const drawerEl = ref<HTMLElement | null>(null);
+const isResizingDrawer = ref(false);
+const drawerWidth = ref<number>(DEFAULT_DRAWER_WIDTH);
+
+try {
+  const savedWidth = Number(localStorage.getItem(SETTINGS_DRAWER_WIDTH_KEY));
+  if (Number.isFinite(savedWidth) && savedWidth >= MIN_DRAWER_WIDTH) {
+    drawerWidth.value = Math.round(savedWidth);
+  }
+} catch {
+  drawerWidth.value = DEFAULT_DRAWER_WIDTH;
+}
+
+function onDrawerResizeMouseDown(e: MouseEvent) {
+  if (e.button !== 0 || !drawerEl.value) return;
+  e.preventDefault();
+  e.stopPropagation();
+
+  const startX = e.clientX;
+  const startWidth = drawerEl.value.getBoundingClientRect().width;
+  const parentWidth =
+    drawerEl.value.parentElement?.clientWidth || window.innerWidth;
+  const maxWidth = Math.floor(parentWidth * 0.55);
+  const minWidth = Math.min(MIN_DRAWER_WIDTH, maxWidth);
+  isResizingDrawer.value = true;
+
+  const onMove = (ev: MouseEvent) => {
+    const next = Math.round(
+      Math.min(maxWidth, Math.max(minWidth, startWidth + (startX - ev.clientX)))
+    );
+    drawerWidth.value = next;
+  };
+  const onUp = () => {
+    isResizingDrawer.value = false;
+    window.removeEventListener("mousemove", onMove);
+    window.removeEventListener("mouseup", onUp);
+    try {
+      localStorage.setItem(SETTINGS_DRAWER_WIDTH_KEY, String(drawerWidth.value));
+    } catch {
+      // ignore storage errors
+    }
+  };
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+}
+
+function onDrawerResizeReset() {
+  drawerWidth.value = DEFAULT_DRAWER_WIDTH;
+  try {
+    localStorage.removeItem(SETTINGS_DRAWER_WIDTH_KEY);
+  } catch {
+    // ignore storage errors
   }
 }
 </script>
@@ -585,13 +711,31 @@ async function onSaveAll() {
 <template>
   <section
     v-if="open"
-    class="absolute top-0 right-0 bottom-0 w-[390px] max-w-[92%] bg-background border-l border-border shadow-2xl z-30 flex flex-col p-4 gap-3"
+    ref="drawerEl"
+    :style="{ width: `${drawerWidth}px` }"
+    class="relative shrink-0 min-w-0 max-w-[55%] h-full bg-background border-l border-border flex flex-col p-4 gap-3"
   >
+    <!-- Left-edge horizontal resize handle -->
+    <div
+      class="group absolute top-0 bottom-0 -left-1.5 w-3 cursor-ew-resize z-10 flex items-center justify-center select-none"
+      @mousedown="onDrawerResizeMouseDown"
+      @dblclick="onDrawerResizeReset"
+    >
+      <div
+        :class="[
+          'h-12 w-1 rounded-full transition-colors',
+          isResizingDrawer ? 'bg-primary' : 'bg-border/80 group-hover:bg-primary/70',
+        ]"
+      />
+    </div>
     <!-- Header -->
-    <div class="flex items-center justify-between shrink-0">
+    <div
+      class="flex items-center justify-between shrink-0 cursor-move select-none"
+      @mousedown="emit('header-mousedown', $event)"
+    >
       <span class="text-sm font-semibold text-foreground">{{ t('plugin_settings') }}</span>
       <Button variant="ghost" size="icon-sm" :title="t('close_settings')" @click="emit('update:open', false)">
-        <X />
+        <PanelRightClose />
       </Button>
     </div>
 
@@ -674,6 +818,22 @@ async function onSaveAll() {
 
         <!-- Tab 2: Appearance & Colors -->
         <TabsContent value="appearance" class="flex flex-col gap-3">
+          <div class="flex flex-col gap-2 border-b border-border pb-3 text-xs">
+            <label class="flex items-center justify-between font-medium">
+              {{ t('focus_glow_color') }}
+              <input v-model="appearance.focus_glow_color" type="color" class="h-6 w-10 cursor-pointer rounded border border-input" />
+            </label>
+            <label class="flex items-center gap-3">
+              {{ t('focus_glow_strength') }}
+              <input v-model.number="appearance.focus_glow_strength" type="range" min="0" max="100" class="min-w-0 flex-1 accent-primary" />
+              <span class="w-10 text-right tabular-nums">{{ appearance.focus_glow_strength }}%</span>
+            </label>
+            <label class="flex items-center gap-3">
+              {{ t('focus_glow_radius') }}
+              <input v-model.number="appearance.focus_glow_radius" type="range" min="2" max="40" class="min-w-0 flex-1 accent-primary" />
+              <span class="w-10 text-right tabular-nums">{{ appearance.focus_glow_radius }}px</span>
+            </label>
+          </div>
           <div class="flex flex-col gap-2.5">
             <span class="text-xs font-medium text-muted-foreground">
               {{ t('editor_appearance_vs_code_style') }}
@@ -958,16 +1118,14 @@ async function onSaveAll() {
             <label class="text-xs font-medium text-muted-foreground">
               {{ t('translation_provider_for_unknown_tags_and_sentences') }}
             </label>
-            <select
-              v-model="transProvider"
-              class="flex h-8 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <option value="bing">{{ t('bing_translator_default_no_setup') }}</option>
-              <option value="alibaba">{{ t('alibaba_translate_no_setup') }}</option>
-              <option value="youdao">{{ t('youdao_translate_no_setup') }}</option>
-              <option value="llm">{{ t('llm_translation_configure_in_models') }}</option>
-              <option value="third_party">{{ t('custom_translation_api') }}</option>
-            </select>
+            <PluginSelect v-model="transProvider" class="w-full" :is-dark="isDark"
+              :aria-label="t('translation_provider_for_unknown_tags_and_sentences')" :options="[
+                { value: 'bing', label: t('bing_translator_default_no_setup') },
+                { value: 'alibaba', label: t('alibaba_translate_no_setup') },
+                { value: 'youdao', label: t('youdao_translate_no_setup') },
+                { value: 'llm', label: t('llm_translation_configure_in_models') },
+                { value: 'third_party', label: t('custom_translation_api') },
+              ]" />
           </div>
 
           <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -996,74 +1154,39 @@ async function onSaveAll() {
 
         <!-- Tab 3: LLM Models -->
         <TabsContent value="llm" class="flex flex-col gap-3">
-          <div class="flex flex-col gap-1.5">
-            <label class="text-xs font-medium text-muted-foreground">
-              {{ t('llm_base_url_openai_compatible') }}
+          <ProviderSettings v-model="providers" :api="api" :keys="providerKeys" :is-dark="isDark" :flush-settings="flushAutoSave" />
+          <div class="flex flex-col gap-1.5 text-xs text-muted-foreground">
+            {{ t('text_model_type_or_pick_a_model') }}
+            <ModelSelect v-model="llmModel" class="w-full" :providers="providers" :is-dark="isDark" :disabled="!choices.length"
+              :placeholder="t('no_models')" :aria-label="t('text_model_type_or_pick_a_model')" />
+            {{ t('vision_model_leave_blank_to_use_the') }}
+            <ModelSelect v-model="llmVisionModel" class="w-full" :providers="providers" :is-dark="isDark" :disabled="!choices.length"
+              :empty-label="t('reuse_text')" :aria-label="t('vision_model_leave_blank_to_use_the')" />
+          </div>
+
+
+          <div class="flex items-center justify-between gap-2 pt-1">
+            <label class="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
+              <input
+                v-model="llmStream"
+                type="checkbox"
+                class="accent-primary rounded-xs cursor-pointer"
+              />
+              <span>{{ t('llm_stream_response') }}</span>
             </label>
-            <Input v-model="llmBaseUrl" />
           </div>
 
           <div class="flex flex-col gap-1.5">
             <label class="text-xs font-medium text-muted-foreground">
-              {{ t('llm_api_key',
-                config.secrets_status?.llm_api_key_set
-                  ? t('configured') + config.secrets_status.llm_api_key_masked
-                  : t('not_configured')
-              ) }}
+              {{ t('llm_timeout_seconds') }}
             </label>
-            <Input v-model="llmApiKey" type="password" :placeholder="t('leave_blank_to_keep_the_current_key')" />
-          </div>
-
-          <div class="flex items-center gap-2">
-            <Button variant="outline" size="sm" :disabled="fetchingModels" @click="onFetchModels">
-              <RefreshCw :class="fetchingModels && 'animate-spin'" />
-              <span>{{ t('fetch_available_models') }}</span>
-            </Button>
-            <span class="text-[11.5px] text-muted-foreground truncate">{{ fetchModelsHint }}</span>
-          </div>
-
-          <div class="flex flex-col gap-1.5">
-            <label class="text-xs font-medium text-muted-foreground">
-              {{ t('text_model_type_or_pick_a_model') }}
-            </label>
-            <div class="flex items-center gap-1.5">
-              <Input v-model="llmModel" class="flex-1" :placeholder="t('e_g_gpt_4o_mini_deepseek_chat')" />
-              <select
-                class="h-8 w-[88px] shrink-0 rounded-md border border-input bg-background px-1.5 text-xs text-foreground shadow-xs outline-none"
-                :title="t('choose_from_the_fetched_models')"
-                @change="
-                  const v = ($event.target as HTMLSelectElement).value;
-                  if (v) llmModel = v;
-                "
-              >
-                <option value="">{{ availableModels.length > 0 ? t('choose') : t('no_models') }}</option>
-                <option v-for="m in availableModels" :key="m" :value="m" :selected="m === llmModel">
-                  {{ m }}
-                </option>
-              </select>
-            </div>
-          </div>
-
-          <div class="flex flex-col gap-1.5">
-            <label class="text-xs font-medium text-muted-foreground">
-              {{ t('vision_model_leave_blank_to_use_the') }}
-            </label>
-            <div class="flex items-center gap-1.5">
-              <Input v-model="llmVisionModel" class="flex-1" :placeholder="t('e_g_gpt_4o_qwen_vl_max')" />
-              <select
-                class="h-8 w-[88px] shrink-0 rounded-md border border-input bg-background px-1.5 text-xs text-foreground shadow-xs outline-none"
-                :title="t('choose_from_the_fetched_models')"
-                @change="
-                  const v = ($event.target as HTMLSelectElement).value;
-                  if (v) llmVisionModel = v;
-                "
-              >
-                <option value="">{{ availableModels.length > 0 ? t('choose') : t('no_models') }}</option>
-                <option v-for="m in availableModels" :key="m" :value="m" :selected="m === llmVisionModel">
-                  {{ m }}
-                </option>
-              </select>
-            </div>
+            <Input
+              :model-value="String(llmTimeoutSeconds)"
+              type="number"
+              min="5"
+              step="1"
+              @update:model-value="llmTimeoutSeconds = Math.max(5, Math.round(Number($event) || 180))"
+            />
           </div>
         </TabsContent>
 
@@ -1093,12 +1216,27 @@ async function onSaveAll() {
               </button>
             </div>
 
-            <Textarea
-              v-model="draftSysPrompts[activeSysMode]"
-              :rows="4"
-              class="font-mono text-[11.5px] leading-relaxed"
-              :placeholder="t('enter_a_system_prompt_for_this_action')"
-            />
+            <div class="flex flex-col gap-1">
+              <span class="text-[11px] font-medium text-muted-foreground">{{ t('system_prompt') }}</span>
+              <Textarea
+                v-model="draftSysPrompts[activeSysMode]"
+                :rows="3"
+                auto-resize
+                class="w-full font-mono text-[11.5px] leading-relaxed"
+                :placeholder="t('enter_a_system_prompt_for_this_action')"
+              />
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <span class="text-[11px] font-medium text-muted-foreground">{{ t('user_prompt') }}</span>
+              <Textarea
+                v-model="draftUserPrompts[activeSysMode]"
+                :rows="2"
+                auto-resize
+                class="w-full font-mono text-[11.5px] leading-relaxed"
+                :placeholder="t('user_prompt_template_placeholder')"
+              />
+            </div>
           </div>
 
           <!-- Custom Presets Manager -->
@@ -1133,25 +1271,31 @@ async function onSaveAll() {
                   class="flex-1"
                   :placeholder="t('preset_name_e_g_anime_prompt_refinement')"
                 />
-                <select
-                  v-model="presetMode"
-                  class="h-8 w-[84px] shrink-0 rounded-md border border-input bg-background px-1.5 text-xs text-foreground shadow-xs outline-none"
-                >
-                  <option v-for="m in MODE_KEYS" :key="m" :value="m">{{ MODE_LABELS[m] }}</option>
-                </select>
+                <PluginSelect v-model="presetMode" :is-dark="isDark" class="w-[84px] shrink-0"
+                  :aria-label="t('preset_mode')" :options="MODE_KEYS.map(value => ({ value, label: MODE_LABELS[value] }))" />
               </div>
 
-              <Textarea
-                v-model="presetSysPrompt"
-                :rows="3"
-                class="font-mono text-[11.5px]"
-                :placeholder="t('custom_system_prompt_optional_uses_the_corresponding')"
-              />
+              <div class="flex flex-col gap-1">
+                <span class="text-[11px] font-medium text-muted-foreground">{{ t('system_prompt') }}</span>
+                <Textarea
+                  v-model="presetSysPrompt"
+                  :rows="3"
+                  auto-resize
+                  class="w-full font-mono text-[11.5px]"
+                  :placeholder="t('custom_system_prompt_optional_uses_the_corresponding')"
+                />
+              </div>
 
-              <Input
-                v-model="presetInstruction"
-                :placeholder="t('default_instructions_optional_filled_in_when_loading')"
-              />
+              <div class="flex flex-col gap-1">
+                <span class="text-[11px] font-medium text-muted-foreground">{{ t('user_prompt') }}</span>
+                <Textarea
+                  v-model="presetInstruction"
+                  :rows="2"
+                  auto-resize
+                  class="w-full font-mono text-[11.5px]"
+                  :placeholder="t('user_prompt_template_placeholder')"
+                />
+              </div>
 
               <div class="flex items-center justify-end gap-1.5">
                 <Button v-if="editingPresetId" variant="outline" size="xs" @click="resetPresetForm">
@@ -1168,8 +1312,5 @@ async function onSaveAll() {
     </Tabs>
 
     <!-- Footer Save Button -->
-    <Button variant="default" class="w-full shrink-0" @click="onSaveAll">
-      {{ t('save_settings') }}
-    </Button>
   </section>
 </template>

@@ -12,6 +12,7 @@ from typing import Any
 from .dict_service import DictionaryService, normalize_tag_key
 from .security import SecurityError, validate_remote_url
 from .storage import ConfigStore, resolve_user_data_dir
+from .providers import LLMError, connection_for
 
 
 class TranslationError(ValueError):
@@ -314,23 +315,11 @@ class TranslationService:
                         )
                     return [str(item) for item in translated]
 
-        # Default: OpenAI-compatible LLM batch translation
         llm_cfg = cfg.get("llm", {})
-        base_url = str(llm_cfg.get("base_url", "")).rstrip("/")
-        model = str(llm_cfg.get("model", "")).strip()
-        api_key = secrets.get("llm_api_key", "")
-        if not base_url or not model:
-            raise TranslationError(
-                "LLM_NOT_CONFIGURED",
-                "LLM base_url or model is not configured for translation.",
-                status=400,
-                retryable=False,
-            )
-
-        url = f"{base_url}/chat/completions"
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
+        try:
+            provider, model = connection_for(llm_cfg, secrets, llm_cfg.get("model"))
+        except LLMError as exc:
+            raise TranslationError(exc.code, exc.message, exc.status, exc.retryable) from exc
 
         system_prompt = (
             f"Translate each English Stable Diffusion / Danbooru prompt segment into natural {target_lang}. "
@@ -344,31 +333,23 @@ class TranslationService:
                 {"role": "user", "content": json.dumps({"texts": texts}, ensure_ascii=False)},
             ],
         }
-        timeout = aiohttp.ClientTimeout(total=int(llm_cfg.get("timeout_seconds", 60)))
-        async with aiohttp.ClientSession(timeout=timeout, trust_env=True) as session:
-            async with session.post(url, json=payload, headers=headers) as resp:
-                if resp.status >= 400:
-                    raise TranslationError(
-                        "LLM_TRANSLATION_HTTP_ERROR",
-                        f"LLM translation endpoint returned HTTP {resp.status}.",
-                        status=502,
-                        retryable=resp.status >= 500 or resp.status == 429,
-                    )
-                data = await resp.json()
-                try:
-                    content = data["choices"][0]["message"]["content"]
-                    parsed = json.loads(content)
-                    translated = parsed["translations"]
-                    if not isinstance(translated, list) or len(translated) != len(texts):
-                        raise ValueError("Mismatched translations array length")
-                    return [str(item) for item in translated]
-                except Exception as exc:
-                    raise TranslationError(
-                        "INVALID_LLM_TRANSLATION_OUTPUT",
-                        f"Failed to parse JSON translations from LLM: {exc}",
-                        status=502,
-                        retryable=True,
-                    ) from exc
+        try:
+            content = await provider.generate(payload, int(llm_cfg.get("timeout_seconds", 60)))
+        except LLMError as exc:
+            raise TranslationError(exc.code, exc.message, exc.status, exc.retryable) from exc
+        try:
+            parsed = json.loads(content)
+            translated = parsed["translations"]
+            if not isinstance(translated, list) or len(translated) != len(texts):
+                raise ValueError("Mismatched translations array length")
+            return [str(item) for item in translated]
+        except Exception as exc:
+            raise TranslationError(
+                "INVALID_LLM_TRANSLATION_OUTPUT",
+                f"Failed to parse JSON translations from LLM: {exc}",
+                status=502,
+                retryable=True,
+            ) from exc
 
     async def translate_batch(
         self, segments: list[dict[str, str]]

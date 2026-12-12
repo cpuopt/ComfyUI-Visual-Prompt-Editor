@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useModalOwner } from "../../modal/focus";
 import { t } from "@/i18n";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight, X } from "@lucide/vue";
@@ -63,12 +64,14 @@ function onKeydown(e: KeyboardEvent) {
 
 onMounted(() => window.addEventListener("keydown", onKeydown, true));
 onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
+const modalOwner = useModalOwner();
 </script>
 
 <template>
   <Teleport to="body">
     <div
       v-if="open && currentSrc"
+      :data-vpe-owner="modalOwner" data-vpe-overlay
       :class="[
         'vpe-root fixed inset-0 z-[10070] bg-black/85 backdrop-blur-xs flex flex-col items-center justify-center p-6 gap-4',
         isDark !== false && 'dark',

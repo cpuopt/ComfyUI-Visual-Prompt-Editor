@@ -80,6 +80,29 @@ def concat_prompts(
     return ""
 
 
+def load_preview_image(asset_hash: str):
+    """Read the selected original. Embedded workflow previews are thumbnails."""
+    from comfy_execution.graph import ExecutionBlocker
+
+    if not asset_hash:
+        return ExecutionBlocker(None)
+
+    from .asset_service import AssetService
+
+    record = AssetService().find_by_hash(asset_hash)
+    if record is None:
+        return ExecutionBlocker("Preview original unavailable. Re-upload the image to the node.")
+
+    import numpy as np
+    import torch
+    from PIL import Image, ImageOps
+
+    with Image.open(record.path) as original:
+        rgb = ImageOps.exif_transpose(original).convert("RGB")
+        pixels = np.array(rgb, dtype=np.float32)
+    return torch.from_numpy(pixels).div_(255.0).unsqueeze(0)
+
+
 class VisualPromptEditorNode:
     """ComfyUI node with visual preview, plain-text semantic editor modal, and text concatenation."""
 
@@ -110,11 +133,12 @@ class VisualPromptEditorNode:
                         "forceInput": True,
                     },
                 ),
+                "preview_hash": ("STRING", {"default": ""}),
             },
         }
 
-    RETURN_TYPES = ("STRING",)
-    RETURN_NAMES = ("text",)
+    RETURN_TYPES = ("STRING", "IMAGE")
+    RETURN_NAMES = ("text", "image")
     FUNCTION = "execute"
     CATEGORY = "Visual Prompt Editor"
 
@@ -123,5 +147,6 @@ class VisualPromptEditorNode:
         self_text: str = "",
         separator: str = ", ",
         text: str | None = None,
-    ) -> tuple[str]:
-        return (concat_prompts(text, separator, self_text),)
+        preview_hash: str = "",
+    ) -> tuple[str, object]:
+        return concat_prompts(text, separator, self_text), load_preview_image(preview_hash)

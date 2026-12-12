@@ -20,6 +20,10 @@
       "0": {
         "name": "Prompt",
         "tooltip": "The combined prompt."
+      },
+      "1": {
+        "name": "Image",
+        "tooltip": "The selected preview at original resolution. Skips the image branch when empty."
       }
     }
   }

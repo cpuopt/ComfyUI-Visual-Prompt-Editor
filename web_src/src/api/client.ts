@@ -91,6 +91,8 @@ export class VpeApiClient {
   async runLlm(
     payload: {
       preset_id: LLMPresetId;
+      model?: string;
+      reasoning_effort?: string;
       selected_text: string;
       full_text: string;
       instruction?: string;
@@ -112,19 +114,20 @@ export class VpeApiClient {
   async fetchLlmModels(
     baseUrl?: string,
     apiKey?: string,
+    providerId?: string,
     signal?: AbortSignal
-  ): Promise<string[]> {
+  ): Promise<{ models: string[]; efforts?: Record<string, string[]>; images?: boolean; vision_models?: string[]; auth?: string; version?: string }> {
     const resp = await fetch(`${API_PREFIX}/llm/models`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         base_url: baseUrl || undefined,
+        provider_id: providerId,
         api_key: apiKey || undefined,
       }),
       signal,
     });
-    const data = await parseJsonOrThrow<{ models: string[] }>(resp);
-    return data.models;
+    return parseJsonOrThrow<{ models: string[]; efforts?: Record<string, string[]>; images?: boolean; vision_models?: string[]; auth?: string; version?: string }>(resp);
   }
 
   async uploadImageBlob(

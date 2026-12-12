@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>VPE Chat Integration Harness</title><div id="app"></div>
+<script type="module">
+import {createApp,h,ref} from 'vue';
+import AiCommandDock from '../src/components/editor/AiCommandDock.vue';
+import '../src/styles.css';
+import {setLocale} from '../src/i18n';
+setLocale('zh-CN');
+createApp({setup(){const collapsed=ref(false);const preset=ref('local_rewrite');return()=>h('div',{class:'vpe-root dark',style:'height:100dvh;background:var(--background);color:var(--foreground);padding:24px;box-sizing:border-box'},[
+h('div',{style:'position:relative;width:100%;height:calc(100dvh - 48px);border:1px solid var(--border);border-radius:12px;overflow:hidden'},[
+h('header',{style:'padding:16px;border-bottom:1px solid var(--border);font-size:14px'},'Visual Prompt Editor / AI Chat Integration'),
+h('div',{style:'padding:24px;font:14px/2 Consolas,monospace'},'scenery, mountain, lake, mist, pine tree,'),
+h(AiCommandDock,{llm:{base_url:'http://127.0.0.1:5188/upstream',model:'smoke-text',vision_model:'smoke-vision'},selection:'',effort:'',collapsed:collapsed.value,layout:'bottom',activePreset:preset.value,applyMode:'replace',activeCustomPreset:null,customPresets:[],systemPrompt:'',instruction:'',useNodePreview:false,tempImageUri:null,activeDiff:null,isDark:true,'onUpdate:collapsed':v=>collapsed.value=v,'onSelect-mode':v=>preset.value=v})])]);}}).mount('#app');
+</script></html>

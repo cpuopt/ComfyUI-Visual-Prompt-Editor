@@ -18,6 +18,7 @@ import {
   emptyPreviewMeta,
   getActivePreviewItem,
   normalizePreviewCollection,
+  restorePreviewSelection,
 } from "../utils/previewHelper";
 
 interface ComfyWidgetLike {
@@ -28,6 +29,7 @@ interface ComfyWidgetLike {
   inputEl?: HTMLElement;
   computeSize?: (width?: number) => [number, number];
   callback?: (value: unknown) => void;
+  serializeValue?: () => string;
 }
 
 function hideNativeWidget(widget: ComfyWidgetLike | undefined): void {
@@ -325,10 +327,19 @@ export class ComfyHostAdapter {
     const sepWidget = node.widgets?.find((w) => w.name === "separator");
     hideNativeWidget(selfWidget);
     hideNativeWidget(sepWidget);
+    const previewWidget = node.widgets?.find((w) => w.name === "preview_hash");
+    hideNativeWidget(previewWidget);
+    if (previewWidget) {
+      // Include the selection in ComfyUI's execution cache key, even after workflow restore.
+      previewWidget.serializeValue = () =>
+        getActivePreviewItem(getCollectionFromMeta(readMeta(node)))?.asset_hash ?? "";
+    }
 
     const root = document.createElement("div");
     root.style.width = "100%";
     root.style.height = "100%";
+    root.style.minWidth = "0";
+    root.style.minHeight = "0";
     root.style.display = "flex";
     root.style.flexDirection = "column";
 
@@ -354,24 +365,28 @@ export class ComfyHostAdapter {
       }
     };
 
-    const persistMeta = async (meta: VpeMetaV1, embedBase64: boolean) => {
+    let previewRevision = 0;
+    let saveQueue = Promise.resolve();
+    const persistMeta = (meta: VpeMetaV1, embedBase64: boolean) => {
       const stored = writeMeta(node, meta, embedBase64);
       const nodeId = getNodeIdString(node);
       if (nodeId) {
-        try {
-          await this.api.saveNodePreview(nodeId, {
+        saveQueue = saveQueue.then(() =>
+          this.api.saveNodePreview(nodeId, {
             ...stored.preview,
             items: stored.previews ?? [],
             active_index: stored.active_preview_index ?? 0,
-          });
-        } catch {
+          })
+        ).catch(() => {
           // Non-fatal: workflow properties already hold the metadata
-        }
+        });
       }
     };
 
     const applyCollection = async (next: VpePreviewCollection) => {
-      const cfg = await this.ensureConfig();
+      const revision = ++previewRevision;
+      const cfg = this.config ?? await this.ensureConfig();
+      if (revision !== previewRevision) return;
       const meta = readMeta(node);
       const normalized = normalizePreviewCollection(next.items, next.active_index);
       meta.previews = normalized.items;
@@ -384,7 +399,7 @@ export class ComfyHostAdapter {
             inline_base64: active.inline_base64,
           }
         : emptyPreviewMeta();
-      await persistMeta(meta, cfg.embed_base64_in_workflow);
+      persistMeta(meta, cfg.embed_base64_in_workflow);
       await renderPreview(false);
     };
 
@@ -460,17 +475,20 @@ export class ComfyHostAdapter {
     };
 
     const renderPreview = async (allowBackendFallback = true) => {
+      const revision = ++previewRevision;
       const meta = readMeta(node);
       let col = getCollectionFromMeta(meta);
 
-      // If workflow properties have no previews yet, restore from backend node_id store
-      if (allowBackendFallback && col.items.length === 0) {
+      if (allowBackendFallback && col.items.length !== 1) {
         const nodeId = getNodeIdString(node);
         if (nodeId) {
           try {
+            await saveQueue;
+            if (revision !== previewRevision) return;
             const saved = await this.api.getNodePreview(nodeId);
+            if (revision !== previewRevision) return;
             if (saved) {
-              const restored = normalizePreviewCollection(
+              const restored = restorePreviewSelection(col, normalizePreviewCollection(
                 saved.items,
                 saved.active_index,
                 {
@@ -478,8 +496,8 @@ export class ComfyHostAdapter {
                   asset_hash: saved.asset_hash ?? null,
                   inline_base64: saved.inline_base64 ?? null,
                 }
-              );
-              if (restored.items.length > 0) {
+              ));
+              if (restored !== col && restored.items.length > 0) {
                 col = restored;
                 meta.previews = restored.items;
                 meta.active_preview_index = restored.active_index;
@@ -492,6 +510,7 @@ export class ComfyHostAdapter {
                     }
                   : emptyPreviewMeta();
                 const cfg = await this.ensureConfig();
+                if (revision !== previewRevision) return;
                 writeMeta(node, meta, cfg.embed_base64_in_workflow);
               }
             }
@@ -511,19 +530,22 @@ export class ComfyHostAdapter {
               active.source_url,
               cfg.embed_base64_in_workflow
             );
+            if (revision !== previewRevision) return;
             active.asset_hash = cached.asset_hash;
             active.inline_base64 = cached.inline_base64 ?? null;
             meta.previews = col.items;
             meta.active_preview_index = col.active_index;
-            await persistMeta(meta, cfg.embed_base64_in_workflow);
+            persistMeta(meta, cfg.embed_base64_in_workflow);
           }
         } catch {
           // Keep existing fallback (inline_base64 or empty)
         }
       }
 
+      if (revision !== previewRevision) return;
       cardState.previews = col.items.map((it) => ({ ...it }));
       cardState.activeIndex = col.active_index;
+      if (previewWidget) previewWidget.value = active?.asset_hash ?? "";
       cardState.previewStatus = "";
       activeModal?.setPreviewCollection({
         items: col.items.map((it) => ({ ...it })),
@@ -667,13 +689,11 @@ export class ComfyHostAdapter {
       cardVmRef?.showToast(t('moved_image_to_first_position'));
     };
 
-    let dynamicMinHeight = 350;
-
-    const onHeightsChange = (totalMinHeight: number) => {
-      dynamicMinHeight = Math.max(260, Math.round(totalMinHeight));
+    // An explicit divider drag can grow the node, but never sets a new resize floor.
+    const onRequestHeight = (height: number) => {
       const curW = node.size?.[0] ?? 320;
       const curH = node.size?.[1] ?? 0;
-      const targetNodeH = dynamicMinHeight + 56;
+      const targetNodeH = curH + Math.max(0, height - root.clientHeight);
       if (targetNodeH > curH && typeof node.setSize === "function") {
         node.setSize([curW, targetNodeH]);
       }
@@ -720,7 +740,7 @@ export class ComfyHostAdapter {
           onRemovePreview: (idx: number) => void onRemovePreview(idx),
           onClearAllPreviews: () => void onClearAllPreviews(),
           onSetCoverPreview: (idx: number) => void onSetCoverPreview(idx),
-          onHeightsChange: (hVal: number) => onHeightsChange(hVal),
+          onRequestHeight,
           onOpenEditor: () => void openEditorModal(),
         });
       },
@@ -731,7 +751,8 @@ export class ComfyHostAdapter {
       node.addDOMWidget("vpe_preview_panel", "vpe_panel", root, {
         serialize: false,
         hideOnZoom: false,
-        getMinHeight: () => dynamicMinHeight,
+        // Compact prompt, dividers and bottom controls only. Images take spare space.
+        getMinHeight: () => 196,
       });
     }
 
@@ -766,7 +787,7 @@ export class ComfyHostAdapter {
 
     queueMicrotask(() => {
       syncWidgetValuesToCard();
-      void renderPreview(true);
+      if (!previewRevision) void renderPreview(true);
     });
   }
 }

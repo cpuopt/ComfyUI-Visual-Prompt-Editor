@@ -10,10 +10,19 @@ import {
   ChevronUp,
   Send,
   Loader2,
+  Languages,
   Settings,
   X,
+  PanelRight,
+  PanelBottom,
+  MessageCircle,
 } from "@lucide/vue";
-import type { DiffPreviewSession } from "@/ai/copilot";
+import ChatPanel from "./ChatPanel.vue";
+import ModelSelect from "@/components/common/ModelSelect.vue";
+import EffortSelect from "@/components/common/EffortSelect.vue";
+import { providersFor, modelLabel, modelGroups } from "@/ai/providers";
+import type { PublicConfig } from "@/types";
+import type { AIApplyMode, DiffPreviewSession } from "@/ai/copilot";
 import type { CustomLLMPreset, LLMPresetId } from "@/types";
 import Button from "@/components/ui/button/Button.vue";
 import Badge from "@/components/ui/badge/Badge.vue";
@@ -42,40 +51,73 @@ const MIN_DOCK_HEIGHT = 96;
 
 const props = defineProps<{
   collapsed: boolean;
+  layout?: "bottom" | "right";
   activePreset: LLMPresetId;
+  llm: PublicConfig["llm"];
+  selection: string;
+  effort: string;
+  applyMode: AIApplyMode;
   activeCustomPreset: CustomLLMPreset | null;
   customPresets: CustomLLMPreset[];
+  systemPrompt: string;
   instruction: string;
   useNodePreview: boolean;
   tempImageUri: string | null;
   activeDiff: DiffPreviewSession | null;
+  appendPreviewTranslation?: string | null;
+  appendPreviewTranslating?: boolean;
   llmLoading?: boolean;
+  isDark?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "update:collapsed", value: boolean): void;
+  (e: "toggle-layout"): void;
+  (e: "update:applyMode", value: AIApplyMode): void;
   (e: "update:instruction", value: string): void;
   (e: "update:useNodePreview", value: boolean): void;
   (e: "select-mode", mode: LLMPresetId): void;
   (e: "load-custom-preset", preset: CustomLLMPreset): void;
   (e: "clear-custom-preset"): void;
   (e: "open-preset-settings"): void;
+  (e: "open-llm-settings"): void;
+  (e: "update:selection", value: string): void;
+  (e: "update:effort", value: string): void;
   (e: "attach-vision-file", file: Blob, sourceLabel: string): void;
   (e: "clear-vision-image"): void;
   (e: "run-llm"): void;
   (e: "cancel-llm"): void;
   (e: "apply-diff"): void;
   (e: "discard-diff"): void;
+  (e: "translate-append-preview"): void;
 }>();
 
 const dockWrapEl = ref<HTMLDivElement | null>(null);
+const providers = computed(() => providersFor(props.llm));
+const defaultRef = computed(() => (props.activePreset === "image_reverse_infer" && props.llm.vision_model) || props.llm.model);
+const defaultModel = computed(() => modelLabel(providers.value, defaultRef.value));
 const dockCardEl = ref<HTMLElement | null>(null);
+const userPromptEl = ref<HTMLDivElement | null>(null);
 const fileInputEl = ref<HTMLInputElement | null>(null);
 const inputEl = ref<HTMLTextAreaElement | null>(null);
 const dropdownOpen = ref(false);
 const dropdownWrapEl = ref<HTMLDivElement | null>(null);
 const isResizingDock = ref(false);
 const dockHeight = ref<number | null>(null);
+const chatPanelRef = ref<InstanceType<typeof ChatPanel> | null>(null);
+const chatMode = ref(false);
+let editDockHeight: number | null = null;
+try { chatMode.value = localStorage.getItem("vpe_ai_chat_mode") === "true"; } catch { /* Optional UI preference. */ }
+function defaultChatHeight() { return Math.max(300, Math.min(540, Math.floor(window.innerHeight * 0.55))); }
+watch(chatMode, (value, previous) => {
+  try { localStorage.setItem("vpe_ai_chat_mode", String(value)); } catch { /* Optional UI preference. */ }
+  if (value) {
+    editDockHeight = dockHeight.value;
+    let saved = 0;
+    try { saved = Number(localStorage.getItem("vpe_ai_chat_height")); } catch { /* Optional UI preference. */ }
+    dockHeight.value = Number.isFinite(saved) && saved >= 300 ? Math.min(saved, getMaxDockHeight()) : defaultChatHeight();
+  } else if (previous) { dockHeight.value = editDockHeight; }
+});
 
 try {
   const saved = Number(localStorage.getItem(DOCK_HEIGHT_STORAGE_KEY));
@@ -86,7 +128,13 @@ try {
   dockHeight.value = null;
 }
 
-defineExpose({ dockWrapEl, focusInput: () => inputEl.value?.focus() });
+if (chatMode.value) {
+  editDockHeight = dockHeight.value;
+  let saved = 0;
+  try { saved = Number(localStorage.getItem("vpe_ai_chat_height")); } catch { /* Optional UI preference. */ }
+  dockHeight.value = Number.isFinite(saved) && saved >= 300 ? saved : defaultChatHeight();
+}
+defineExpose({ dockWrapEl, focusInput: () => chatMode.value ? chatPanelRef.value?.focusInput() : inputEl.value?.focus() });
 
 function currentPlaceholder(): string {
   return PRESET_LIST.value.find((p) => p.id === props.activePreset)?.placeholder ?? PRESET_LIST.value[0].placeholder;
@@ -144,6 +192,25 @@ function getMaxDockHeight(): number {
   return Math.max(220, Math.floor(stageHeight * 0.65));
 }
 
+function getMinDockHeight(card: HTMLElement): number {
+  if (chatMode.value) return 300;
+  const style = getComputedStyle(card);
+  const rows = Array.from(card.children).filter(
+    (child) => getComputedStyle(child).position !== "absolute"
+  );
+  const rowsHeight = rows.reduce((height, row) => {
+    if (row === userPromptEl.value) {
+      const label = row.firstElementChild;
+      const gap = parseFloat(getComputedStyle(row).rowGap) || 0;
+      return height + Math.max(104, (label?.getBoundingClientRect().height ?? 0) + gap + 80);
+    }
+    return height + row.getBoundingClientRect().height;
+  }, 0);
+  return Math.ceil(rowsHeight + (parseFloat(style.rowGap) || 0) * Math.max(0, rows.length - 1)
+    + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+    + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth));
+}
+
 function onDockResizeMouseDown(e: MouseEvent) {
   if (e.button !== 0) return;
   const card = (dockCardEl.value as unknown as { $el?: HTMLElement } | HTMLElement | null);
@@ -155,8 +222,8 @@ function onDockResizeMouseDown(e: MouseEvent) {
 
   const startY = e.clientY;
   const startHeight = cardEl.getBoundingClientRect().height;
-  const minH = props.tempImageUri ? 148 : MIN_DOCK_HEIGHT;
-  const maxH = getMaxDockHeight();
+  const minH = getMinDockHeight(cardEl);
+  const maxH = Math.max(minH, getMaxDockHeight());
   isResizingDock.value = true;
 
   const onMove = (ev: MouseEvent) => {
@@ -169,7 +236,7 @@ function onDockResizeMouseDown(e: MouseEvent) {
     window.removeEventListener("mouseup", onUp);
     if (dockHeight.value !== null) {
       try {
-        localStorage.setItem(DOCK_HEIGHT_STORAGE_KEY, String(dockHeight.value));
+        localStorage.setItem(chatMode.value ? "vpe_ai_chat_height" : DOCK_HEIGHT_STORAGE_KEY, String(dockHeight.value));
       } catch {
         // ignore storage quota errors
       }
@@ -180,9 +247,9 @@ function onDockResizeMouseDown(e: MouseEvent) {
 }
 
 function onDockResizeReset() {
-  dockHeight.value = null;
+  dockHeight.value = chatMode.value ? defaultChatHeight() : null;
   try {
-    localStorage.removeItem(DOCK_HEIGHT_STORAGE_KEY);
+    localStorage.removeItem(chatMode.value ? "vpe_ai_chat_height" : DOCK_HEIGHT_STORAGE_KEY);
   } catch {
     // ignore storage errors
   }
@@ -215,26 +282,59 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
 <template>
   <div
     ref="dockWrapEl"
-    class="vpe-dock-wrap absolute left-5 right-5 bottom-3.5 flex flex-col items-center gap-2 pointer-events-none z-20"
+    :class="[
+      'vpe-dock-wrap flex flex-col gap-2',
+      layout === 'right'
+        ? 'h-full min-h-0 p-3 overflow-y-auto'
+        : 'absolute left-5 right-5 bottom-3.5 items-center pointer-events-none z-20',
+    ]"
   >
     <!-- Diff Preview Sheet -->
     <Card
-      v-if="activeDiff"
-      class="w-full pointer-events-auto border-primary/50 p-2.5 shadow-lg flex items-center justify-between gap-3 bg-card"
+      v-if="activeDiff && !chatMode"
+      class="w-full shrink-0 pointer-events-auto border-primary/50 p-2.5 shadow-lg flex flex-wrap items-center justify-between gap-3 bg-card"
     >
-      <div class="font-mono text-xs leading-relaxed whitespace-pre-wrap max-h-[120px] overflow-y-auto flex-1">
-        <span
-          v-for="(part, idx) in activeDiff.parts"
-          :key="idx"
-          :class="[
-            part.added && 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 px-0.5 rounded-xs',
-            part.removed && 'bg-destructive/15 text-destructive line-through px-0.5 rounded-xs',
-          ]"
-        >{{ part.value }}</span>
+      <div class="font-mono text-xs leading-relaxed whitespace-pre-wrap max-h-[160px] overflow-y-auto flex-1">
+        <template v-if="applyMode === 'append'">
+          <div
+            v-if="appendPreviewTranslation"
+            :class="layout === 'right' ? 'grid-cols-1' : 'grid-cols-2'"
+            class="grid gap-3 items-start"
+          >
+            <div class="whitespace-pre-wrap break-words">{{ activeDiff.proposedText }}</div>
+            <div class="whitespace-pre-wrap break-words border-l border-border pl-3 text-muted-foreground font-sans">
+              {{ appendPreviewTranslation }}
+            </div>
+          </div>
+          <span v-else>{{ activeDiff.proposedText }}</span>
+        </template>
+        <template v-else>
+          <span
+            v-for="(part, idx) in activeDiff.parts"
+            :key="idx"
+            :class="[
+              part.added && 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 px-0.5 rounded-xs',
+              part.removed && 'bg-destructive/15 text-destructive line-through px-0.5 rounded-xs',
+            ]"
+          >{{ part.value }}</span>
+        </template>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
+        <Button
+          v-if="applyMode === 'append'"
+          :variant="appendPreviewTranslation ? 'secondary' : 'outline'"
+          size="sm"
+          :disabled="appendPreviewTranslating"
+          @click="emit('translate-append-preview')"
+        >
+          <Loader2 v-if="appendPreviewTranslating" class="size-3.5 animate-spin" />
+          <Languages v-else class="size-3.5" />
+          <span>{{ appendPreviewTranslation ? t('hide_translation') : t('preview_translate') }}</span>
+        </Button>
         <Button variant="outline" size="sm" @click="emit('discard-diff')">{{ t('discard') }}</Button>
-        <Button variant="default" size="sm" @click="emit('apply-diff')">{{ t('apply') }}</Button>
+        <Button variant="default" size="sm" @click="emit('apply-diff')">
+          {{ applyMode === 'append' ? t('append_mode') : t('apply') }}
+        </Button>
       </div>
     </Card>
 
@@ -242,11 +342,13 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
     <Card
       v-if="!collapsed"
       ref="dockCardEl"
-      :style="dockHeight ? { height: `${dockHeight}px` } : undefined"
-      class="relative w-full pointer-events-auto p-2.5 shadow-lg flex flex-col items-stretch gap-2 bg-card"
+      :style="layout !== 'right' && dockHeight ? { height: `${dockHeight}px` } : undefined"
+      :class="layout === 'right' ? 'flex-1 min-h-[320px] px-2.5 pb-2.5 pt-10' : (chatMode ? 'p-2.5 min-h-0 shrink-0 overflow-hidden' : 'p-2.5 min-h-min shrink-0')"
+      class="relative w-full pointer-events-auto shadow-lg flex flex-col items-stretch gap-2 bg-card"
     >
       <!-- Top-edge vertical resize handle -->
       <div
+        v-if="layout !== 'right'"
         class="group absolute inset-x-3 -top-1.5 h-3 cursor-ns-resize z-10 flex items-center justify-center select-none"
         :title="t('drag_to_resize_the_ai_panel_double')"
         @mousedown="onDockResizeMouseDown"
@@ -271,15 +373,54 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
             :class="[
               'h-7 px-2.5 rounded-sm text-xs inline-flex items-center gap-1.5 transition-all border-0',
               llmLoading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
-              activePreset === p.id
+              !chatMode && activePreset === p.id
                 ? 'bg-background text-foreground font-medium shadow-xs'
                 : 'bg-transparent text-muted-foreground hover:text-foreground',
             ]"
-            @click="!llmLoading && emit('select-mode', p.id)"
+            @click="!llmLoading && (chatMode = false, emit('select-mode', p.id))"
           >
             <PenLine v-if="p.id === 'local_rewrite'" class="size-3.5" />
             <ImageIcon v-else class="size-3.5" />
             <span>{{ p.label }}</span>
+          </button>
+          <button type="button" :disabled="llmLoading" :aria-pressed="chatMode"
+            :class="['h-7 px-2.5 rounded-sm text-xs inline-flex items-center gap-1.5 transition-all border-0 cursor-pointer', chatMode ? 'bg-background text-foreground font-medium shadow-xs' : 'bg-transparent text-muted-foreground hover:text-foreground']"
+            @click="chatMode = true"><MessageCircle class="size-3.5" /><span>{{ t('chat_mode') }}</span></button>
+        </div>
+
+        <template v-if="!chatMode">
+        <!-- Replace / Append Mode Switch -->
+        <div
+          class="inline-flex items-center gap-0.5 rounded-md bg-muted p-0.5 shrink-0"
+          role="group"
+        >
+          <button
+            type="button"
+            :disabled="llmLoading"
+            :class="[
+              'h-7 px-2 rounded-sm text-xs transition-all border-0',
+              llmLoading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
+              applyMode === 'replace'
+                ? 'bg-background text-foreground font-medium shadow-xs'
+                : 'bg-transparent text-muted-foreground hover:text-foreground',
+            ]"
+            @click="!llmLoading && emit('update:applyMode', 'replace')"
+          >
+            {{ t('replace_mode') }}
+          </button>
+          <button
+            type="button"
+            :disabled="llmLoading"
+            :class="[
+              'h-7 px-2 rounded-sm text-xs transition-all border-0',
+              llmLoading ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
+              applyMode === 'append'
+                ? 'bg-background text-foreground font-medium shadow-xs'
+                : 'bg-transparent text-muted-foreground hover:text-foreground',
+            ]"
+            @click="!llmLoading && emit('update:applyMode', 'append')"
+          >
+            {{ t('append_mode') }}
           </button>
         </div>
 
@@ -305,7 +446,8 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
 
           <div
             v-if="dropdownOpen"
-            class="absolute left-0 bottom-[calc(100%+6px)] min-w-[230px] max-w-[300px] max-h-[260px] overflow-y-auto rounded-md border border-border bg-popover text-popover-foreground p-1 shadow-md z-40 flex flex-col gap-0.5"
+            :class="layout === 'right' ? 'top-[calc(100%+6px)]' : 'bottom-[calc(100%+6px)]'"
+            class="absolute left-0 min-w-[230px] max-w-[300px] max-h-[260px] overflow-y-auto rounded-md border border-border bg-popover text-popover-foreground p-1 shadow-md z-40 flex flex-col gap-0.5"
           >
             <div
               v-if="customPresets.length === 0"
@@ -401,11 +543,23 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
           />
         </div>
 
+        </template>
         <!-- Collapse Button -->
         <Button
           variant="ghost"
           size="icon-sm"
-          class="ml-auto"
+          :class="layout === 'right' ? 'absolute top-2 right-9' : 'ml-auto'"
+          :title="layout === 'right' ? t('ai_layout_bottom') : t('ai_layout_right')"
+          :aria-label="layout === 'right' ? t('ai_layout_bottom') : t('ai_layout_right')"
+          @click="emit('toggle-layout')"
+        >
+          <PanelBottom v-if="layout === 'right'" />
+          <PanelRight v-else />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          :class="layout === 'right' ? 'absolute top-2 right-2' : ''"
           :title="t('collapse_ai_assistant')"
           @click="emit('update:collapsed', true)"
         >
@@ -413,6 +567,8 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
         </Button>
       </div>
 
+      <ChatPanel v-if="chatMode" ref="chatPanelRef" :llm="llm" :is-dark="isDark" @open-settings="emit('open-llm-settings')" />
+      <template v-else>
       <!-- Row 2: Left-aligned Vision Thumbnail (above input, below 4 modes) -->
       <div
         v-if="tempImageUri"
@@ -429,38 +585,72 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
         </Button>
       </div>
 
-      <!-- Row 3: Instruction Input + Send / Cancel Button -->
+      <!-- Row 2.5: Read-only System Prompt -->
       <div
-        :class="[
-          'flex gap-1.5 w-full rounded-md border border-input bg-background px-2 py-1 focus-within:ring-1 focus-within:ring-ring',
-          dockHeight ? 'flex-1 min-h-[38px] items-stretch' : 'items-center',
-        ]"
+        v-if="systemPrompt"
+        class="shrink-0 flex flex-col gap-1"
       >
+        <div class="flex items-center justify-between gap-2 px-0.5">
+          <span class="text-[11px] font-medium text-muted-foreground">{{ t('system_prompt') }}</span>
+          <span class="text-[10px] text-muted-foreground/80 bg-muted px-1.5 py-0.5 rounded-xs select-none">{{ t('read_only') }}</span>
+        </div>
         <textarea
-          ref="inputEl"
-          rows="1"
-          :value="instruction"
-          :placeholder="currentPlaceholder()"
-          :class="[
-            'flex-1 min-w-0 border-0 bg-transparent text-xs leading-5 text-foreground placeholder:text-muted-foreground outline-none resize-none',
-            dockHeight ? 'h-full py-1 overflow-y-auto' : 'h-7 py-1 overflow-y-hidden',
-          ]"
-          @input="emit('update:instruction', ($event.target as HTMLTextAreaElement).value)"
-          @keydown="onInputKeydown"
-          @paste="onPaste"
+          :value="systemPrompt"
+          readonly
+          aria-readonly="true"
+          rows="2"
+          class="w-full min-h-[48px] rounded-md border border-border/70 bg-muted/45 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-muted-foreground outline-none resize-none max-h-[72px] overflow-y-auto cursor-default select-text"
         />
-        <Button
-          variant="default"
-          size="icon"
-          class="self-end shrink-0"
-          :disabled="llmLoading"
-          :title="llmLoading ? t('waiting_for_the_model_hover_over_the') : t('run_ai_assistant_enter_to_run_shift')"
-          @click="emit('run-llm')"
-        >
-          <Loader2 v-if="llmLoading" class="animate-spin" />
-          <Send v-else />
-        </Button>
       </div>
+
+      <!-- Row 3: Editable User Prompt + Send / Cancel Button -->
+      <div ref="userPromptEl" class="flex flex-col gap-1 min-h-[104px]" :class="dockHeight || layout === 'right' ? 'flex-1' : ''">
+        <div class="flex items-center justify-between gap-2 px-0.5 shrink-0">
+          <span class="text-[11px] font-medium text-muted-foreground">{{ t('user_prompt') }}</span>
+          <span class="min-w-0 flex-1 truncate text-[10px] text-muted-foreground/80 font-mono select-none">{{ t('prompt_placeholder_hint') }}</span>
+          <ModelSelect v-if="modelGroups(providers).length" :providers="providers" :model-value="selection"
+            :empty-label="t('default_model', defaultModel)" :is-dark="isDark" :disabled="llmLoading"
+            :aria-label="t('chat_model')" side="top" class="data-[size=sm]:h-6 max-w-[55%] shadow-none"
+            @update:model-value="emit('update:selection', $event)" />
+          <Button v-else variant="outline" size="xs" @click="emit('open-llm-settings')">{{ t("models") }}</Button>
+          <EffortSelect v-if="defaultModel || selection" :providers="providers" :model="selection || defaultRef" :is-dark="isDark"
+            :model-value="effort" :disabled="llmLoading" @update:model-value="emit('update:effort', $event)" />
+        </div>
+        <div
+          :class="[
+            'flex gap-1.5 w-full rounded-md border border-input bg-background px-2 py-1 focus-within:ring-1 focus-within:ring-ring',
+            'min-h-[80px] items-stretch',
+            (dockHeight || layout === 'right') && 'flex-1',
+          ]"
+        >
+          <textarea
+            ref="inputEl"
+            rows="2"
+            :value="instruction"
+            :placeholder="currentPlaceholder()"
+            :class="[
+              'flex-1 min-w-0 border-0 bg-transparent text-xs leading-5 text-foreground placeholder:text-muted-foreground outline-none resize-none',
+              'min-h-[64px] py-1 overflow-y-auto',
+              !(dockHeight || layout === 'right') && 'max-h-[96px]',
+            ]"
+            @input="emit('update:instruction', ($event.target as HTMLTextAreaElement).value)"
+            @keydown="onInputKeydown"
+            @paste="onPaste"
+          />
+          <Button
+            variant="default"
+            size="icon"
+            class="self-end shrink-0"
+            :disabled="llmLoading"
+            :title="llmLoading ? t('waiting_for_the_model_hover_over_the') : t('run_ai_assistant_enter_to_run_shift')"
+            @click="emit('run-llm')"
+          >
+            <Loader2 v-if="llmLoading" class="animate-spin" />
+            <Send v-else />
+          </Button>
+        </div>
+      </div>
+      </template>
     </Card>
 
     <!-- Collapsed Slim Pill -->

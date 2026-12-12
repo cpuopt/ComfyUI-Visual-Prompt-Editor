@@ -61,6 +61,23 @@ export function getActivePreviewItem(collection: VpePreviewCollection): VpePrevi
   return collection.items[idx] ?? null;
 }
 
+// Node numbers can recur in unrelated workflows. Only restore a matching selection.
+export function restorePreviewSelection(
+  current: VpePreviewCollection,
+  saved: VpePreviewCollection
+): VpePreviewCollection {
+  if (!current.items.length) return saved;
+  const selected = getActivePreviewItem(saved);
+  if (!selected) return current;
+  const index = current.items.findIndex(item =>
+    item.id === selected.id && item.asset_hash === selected.asset_hash &&
+    item.source_url === selected.source_url
+  );
+  return index < 0 || index === current.active_index
+    ? current
+    : { items: current.items, active_index: index };
+}
+
 export function resolvePreviewFullSrc(item: VpePreviewMeta | null | undefined): string {
   if (!item) return "";
   if (item.asset_hash) {

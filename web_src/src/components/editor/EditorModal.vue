@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { t } from "@/i18n";
+import { effortOptions, providersFor } from "@/ai/providers";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { useModalFocus } from "../../modal/focus";
 import {
   Undo2,
   Redo2,
@@ -20,7 +22,7 @@ import {
   Minimize2,
   Star,
 } from "@lucide/vue";
-import { AICopilotController, type DiffPreviewSession } from "@/ai/copilot";
+import { AICopilotController, type AIApplyMode, type DiffPreviewSession } from "@/ai/copilot";
 import type { VpeApiClient } from "@/api/client";
 import {
   type ActiveSelectionInfo,
@@ -217,12 +219,62 @@ function onInsertFavoriteFromManager(item: FavoriteItem) {
   onFavoriteUsed(item);
 }
 const aiDockCollapsed = ref(true);
+const aiDockLayout = ref<"bottom" | "right">("bottom");
+const aiSidePanelEl = ref<HTMLDivElement | null>(null);
+const aiSideWidth = ref(380);
+try {
+  aiDockLayout.value = localStorage.getItem("vpe_ai_layout") === "right" ? "right" : "bottom";
+  const width = Number(localStorage.getItem("vpe_ai_side_width"));
+  if (Number.isFinite(width) && width >= 280) aiSideWidth.value = width;
+} catch { /* Storage may be unavailable. */ }
+watch(aiDockLayout, (layout) => {
+  try { localStorage.setItem("vpe_ai_layout", layout); } catch { /* Optional persistence. */ }
+});
+let cancelAiSideResize: (() => void) | null = null;
+function onAiSideResizeMouseDown(event: MouseEvent) {
+  if (event.button !== 0 || !aiSidePanelEl.value || !shellEl.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  cancelAiSideResize?.();
+  const startX = event.clientX;
+  const startWidth = aiSidePanelEl.value.getBoundingClientRect().width;
+  const maxWidth = shellEl.value.clientWidth * 0.5;
+  const minWidth = Math.min(280, maxWidth);
+  const move = (e: MouseEvent) => {
+    aiSideWidth.value = Math.round(Math.min(maxWidth, Math.max(minWidth, startWidth + startX - e.clientX)));
+  };
+  const stop = () => {
+    window.removeEventListener("mousemove", move);
+    window.removeEventListener("mouseup", stop);
+    window.removeEventListener("blur", stop);
+    cancelAiSideResize = null;
+    try { localStorage.setItem("vpe_ai_side_width", String(aiSideWidth.value)); } catch { /* Optional persistence. */ }
+  };
+  cancelAiSideResize = stop;
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", stop);
+  window.addEventListener("blur", stop);
+}
 const activePreset = ref<LLMPresetId>("local_rewrite");
+const modelOverrides = ref<Record<LLMPresetId, string>>({ local_rewrite: "", image_reverse_infer: "" });
+const efforts = ref<Record<string, string>>({});
+const currentModel = computed(() => modelOverrides.value[activePreset.value] ||
+  (activePreset.value === "image_reverse_infer" && config.value.llm.vision_model) || config.value.llm.model);
+const currentEffort = computed({
+  get: () => {
+    const value = efforts.value[`${activePreset.value}:${currentModel.value}`];
+    return effortOptions(providersFor(config.value.llm), currentModel.value).levels.includes(value) ? value : "";
+  },
+  set: (value: string) => { efforts.value[`${activePreset.value}:${currentModel.value}`] = value; },
+});
+const aiApplyMode = ref<AIApplyMode>("replace");
 const activeCustomPreset = ref<CustomLLMPreset | null>(null);
 const instruction = ref("");
 const useNodePreview = ref(true);
 const tempImageUri = ref<string | null>(null);
 const activeDiff = ref<DiffPreviewSession | null>(null);
+const appendPreviewTranslation = ref<string | null>(null);
+const appendPreviewTranslating = ref(false);
 const llmLoading = ref(false);
 let llmRequestSeq = 0;
 
@@ -380,6 +432,20 @@ let lastFormatShortcutAt = 0;
 
 // DOM refs
 const shellEl = ref<HTMLDivElement | null>(null);
+const { focused, owner } = useModalFocus(shellEl, () => {
+  if (favoritesManagerOpen.value) favoritesManagerOpen.value = false;
+  else props.onClose();
+});
+const focusShadow = computed(() => {
+  if (!focused.value) return undefined;
+  const app = effectiveAppearance.value;
+  const color = app?.focus_glow_color ?? "#60a5fa";
+  const strength = Math.min(100, Math.max(0, app?.focus_glow_strength ?? 35));
+  const radius = Math.min(40, Math.max(2, app?.focus_glow_radius ?? 16));
+  if (!strength || !/^#[\da-f]{6}$/i.test(color)) return undefined;
+  const glow = `color-mix(in srgb, ${color} ${strength}%, transparent)`;
+  return `0 0 0 1px ${glow}, 0 0 ${radius}px ${glow}, var(--tw-shadow)`;
+});
 const stageHeaderEl = ref<HTMLElement | null>(null);
 const cmHostEl = ref<HTMLDivElement | null>(null);
 const resizeHandleEl = ref<HTMLDivElement | null>(null);
@@ -569,7 +635,7 @@ function onHeaderMouseDown(e: MouseEvent) {
   window.addEventListener("mouseup", onUp);
 }
 
-function onResizeMouseDown(e: MouseEvent) {
+function onResizeMouseDown(e: MouseEvent, axis: "both" | "width" | "height" = "both") {
   if (e.button !== 0 || !shellEl.value) return;
   e.preventDefault();
   e.stopPropagation();
@@ -590,8 +656,8 @@ function onResizeMouseDown(e: MouseEvent) {
   const onMove = (ev: MouseEvent) => {
     const nextW = Math.max(MIN_SHELL_WIDTH, startW + (ev.clientX - startX));
     const nextH = Math.max(MIN_SHELL_HEIGHT, startH + (ev.clientY - startY));
-    el.style.width = `${nextW}px`;
-    el.style.height = `${nextH}px`;
+    if (axis !== "height") el.style.width = `${nextW}px`;
+    if (axis !== "width") el.style.height = `${nextH}px`;
     updateFloatingToolbarPos(true);
   };
   const onUp = () => {
@@ -606,6 +672,10 @@ function onResizeMouseDown(e: MouseEvent) {
 }
 
 function updateDockClearance() {
+  if (aiDockLayout.value === "right" && !aiDockCollapsed.value) {
+    shellEl.value?.style.setProperty("--vpe-dock-clearance", "16px");
+    return;
+  }
   const dockEl = aiDockRef.value?.dockWrapEl;
   const el = shellEl.value;
   if (!dockEl || !el) return;
@@ -633,11 +703,27 @@ function onRedo() {
   }
 }
 
+const activeSystemPrompt = computed(() => {
+  const mode = activePreset.value;
+  if (activeCustomPreset.value && activeCustomPreset.value.preset_id === mode) {
+    const customSys = activeCustomPreset.value.system_prompt?.trim();
+    if (customSys) return customSys;
+  }
+  return (
+    config.value.llm.system_prompts?.[mode] ||
+    config.value.llm.default_system_prompts?.[mode] ||
+    ""
+  );
+});
+
 // AI Dock handlers
 function onSelectMode(mode: LLMPresetId) {
   activePreset.value = mode;
   if (activeCustomPreset.value && activeCustomPreset.value.preset_id !== mode) {
     activeCustomPreset.value = null;
+  }
+  if (!activeCustomPreset.value) {
+    instruction.value = config.value.llm.user_prompts?.[mode] ?? "";
   }
   aiDockRef.value?.focusInput();
 }
@@ -647,15 +733,14 @@ function onLoadCustomPreset(preset: CustomLLMPreset) {
     preset.preset_id === "image_reverse_infer" ? "image_reverse_infer" : "local_rewrite";
   activeCustomPreset.value = { ...preset, preset_id: normalizedMode };
   activePreset.value = normalizedMode;
-  if (preset.instruction) {
-    instruction.value = preset.instruction;
-  }
+  instruction.value = preset.instruction ?? "";
   statusMessage.value = t('loaded_preset', preset.name);
   aiDockRef.value?.focusInput();
 }
 
 function onClearCustomPreset() {
   activeCustomPreset.value = null;
+  instruction.value = config.value.llm.user_prompts?.[activePreset.value] ?? "";
   statusMessage.value = t('restored_default_system_prompt');
 }
 
@@ -742,6 +827,9 @@ async function onRunLlm() {
     fsm.enterDiffPreview();
     const session = await copilot.runPreset({
       presetId,
+      model: currentModel.value || undefined,
+      effort: currentEffort.value,
+      applyMode: aiApplyMode.value,
       selectedText,
       fullText: editor.getText(),
       targetRange: range,
@@ -753,6 +841,7 @@ async function onRunLlm() {
       nodeAssetHash,
     });
     if (seq !== llmRequestSeq) return;
+    appendPreviewTranslation.value = null;
     activeDiff.value = session;
     statusMessage.value = t('ai_response_ready_for_review');
   } catch (err: unknown) {
@@ -773,16 +862,45 @@ async function onRunLlm() {
 
 function onDiscardDiff() {
   activeDiff.value = null;
+  appendPreviewTranslation.value = null;
   fsm.exitDiffPreview();
   statusMessage.value = t('discarded_ai_changes');
 }
 
+async function onTranslateAppendPreview() {
+  if (!activeDiff.value || appendPreviewTranslating.value) return;
+  if (appendPreviewTranslation.value) {
+    appendPreviewTranslation.value = null;
+    return;
+  }
+  const text = activeDiff.value.proposedText.trim();
+  if (!text) return;
+  appendPreviewTranslating.value = true;
+  try {
+    const res = await props.api.translateBatch(
+      [{ id: "append_preview", kind: "sentence", text }],
+      0
+    );
+    const zh = res.translations?.append_preview?.zh?.trim() || "";
+    if (zh) {
+      appendPreviewTranslation.value = zh;
+    } else if (res.external_error) {
+      statusMessage.value = res.external_error;
+    }
+  } catch (err: unknown) {
+    statusMessage.value = err instanceof Error ? err.message : t('translation_failed');
+  } finally {
+    appendPreviewTranslating.value = false;
+  }
+}
+
 function onApplyDiff() {
   if (!activeDiff.value || !editor) return;
-  const merged = copilot.applyDiffToFullText(editor.getText(), activeDiff.value);
+  const merged = copilot.applyDiffToFullText(editor.getText(), activeDiff.value, aiApplyMode.value);
   editor.replaceDocSilently(merged);
   fsm.exitDiffPreview(merged);
   activeDiff.value = null;
+  appendPreviewTranslation.value = null;
   statusMessage.value = t('applied_ai_changes_as_one_undo_step');
 }
 
@@ -957,6 +1075,7 @@ function setConfig(next: PublicConfig) {
 defineExpose({ setDictKeys, setPreviewCollection, setConfig, emitCurrentBounds });
 
 let toolbarPosRaf: number | null = null;
+let toolbarPositionUpdateForced = false;
 
 function updateFloatingToolbarPos(force = false) {
   if (!activeSelection.value || !editor) {
@@ -974,18 +1093,21 @@ function updateFloatingToolbarPos(force = false) {
   floatingToolbarPos.value = anchor;
 }
 
-function scheduleFloatingToolbarPos() {
+function scheduleFloatingToolbarPos(force = false) {
+  toolbarPositionUpdateForced ||= force;
   if (toolbarPosRaf !== null) {
     window.cancelAnimationFrame(toolbarPosRaf);
   }
   toolbarPosRaf = window.requestAnimationFrame(() => {
     toolbarPosRaf = null;
-    updateFloatingToolbarPos();
+    const forceUpdate = toolbarPositionUpdateForced;
+    toolbarPositionUpdateForced = false;
+    updateFloatingToolbarPos(forceUpdate);
   });
 }
 
 const keyCaptureHandler = (e: KeyboardEvent) => {
-  if (!shellEl.value?.contains(document.activeElement)) return;
+  if (!focused.value || e.isComposing || !shellEl.value?.contains(document.activeElement)) return;
   if (
     e.altKey &&
     e.shiftKey &&
@@ -1030,6 +1152,11 @@ const editorScrollHandler = () => {
   editor?.refreshAutocompleteAnchor();
 };
 
+watch([aiDockLayout, aiDockCollapsed], () => {
+  updateDockClearance();
+  scheduleFloatingToolbarPos(true);
+}, { flush: "post" });
+
 onMounted(() => {
   if (props.initialBounds && shellEl.value) {
     shellEl.value.style.position = "fixed";
@@ -1071,9 +1198,13 @@ onMounted(() => {
               ))
         ),
       onActiveSelectionChange: (info) => {
+        const previous = activeSelection.value;
+        const enteredAnotherRange = Boolean(info && previous && (
+          info.range.from >= previous.range.to || info.range.to <= previous.range.from
+        ));
         activeSelection.value = info;
         if (info) {
-          scheduleFloatingToolbarPos();
+          scheduleFloatingToolbarPos(enteredAnotherRange);
         } else {
           floatingToolbarPos.value = { x: 0, y: 0, visible: false };
         }
@@ -1112,6 +1243,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  editor?.commitPendingEdit();
+  cancelAiSideResize?.();
   emitCurrentBounds();
   if (toolbarPosRaf !== null) {
     window.cancelAnimationFrame(toolbarPosRaf);
@@ -1136,6 +1269,8 @@ onBeforeUnmount(() => {
   >
     <div
       ref="shellEl"
+      :data-vpe-focused="focused"
+      :style="{ boxShadow: focusShadow, transition: 'box-shadow 140ms ease' }"
       class="pointer-events-auto relative flex w-[min(1260px,93vw)] h-[min(820px,88vh)] min-w-[640px] min-h-[440px] max-w-[calc(100vw-16px)] max-h-[calc(100vh-16px)] bg-background text-foreground rounded-xl border border-border shadow-2xl overflow-hidden"
     >
       <ResizablePanelGroup direction="horizontal" auto-save-id="vpe_modal_left_rail" class="flex-1 min-w-0 min-h-0">
@@ -1174,7 +1309,7 @@ onBeforeUnmount(() => {
         <!-- Stage Header (Drag Handle on Blank Area) -->
         <header
           ref="stageHeaderEl"
-          class="h-12 px-4 border-b border-border flex items-center justify-between gap-2 bg-background shrink-0 cursor-move select-none"
+          class="min-h-12 px-4 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-background shrink-0 cursor-move select-none"
           @mousedown="onHeaderMouseDown"
         >
           <!-- Left: Undo / Redo -->
@@ -1315,6 +1450,7 @@ onBeforeUnmount(() => {
             <div
               v-if="activeSelection && floatingToolbarPos.visible"
               data-vpe-floating-toolbar
+              :data-vpe-owner="owner"
               :style="{
                 left: `${floatingToolbarPos.x}px`,
                 top: `${floatingToolbarPos.y}px`,
@@ -1418,17 +1554,29 @@ onBeforeUnmount(() => {
         </div>
 
         <!-- 3. Bottom AI Command Dock -->
-        <div ref="dockContainerEl">
+        <Teleport :to="aiSidePanelEl ?? 'body'" :disabled="aiDockLayout !== 'right' || aiDockCollapsed || !aiSidePanelEl">
+        <div ref="dockContainerEl" :class="aiDockLayout === 'right' && !aiDockCollapsed ? 'h-full min-h-0' : ''">
           <AiCommandDock
             ref="aiDockRef"
+            :is-dark="isDark"
+            :layout="aiDockCollapsed ? 'bottom' : aiDockLayout"
+            @toggle-layout="aiDockLayout = aiDockLayout === 'bottom' ? 'right' : 'bottom'"
             v-model:collapsed="aiDockCollapsed"
+            v-model:apply-mode="aiApplyMode"
             v-model:instruction="instruction"
             v-model:use-node-preview="useNodePreview"
             :active-preset="activePreset"
+            :llm="config.llm"
+            v-model:selection="modelOverrides[activePreset]"
+            v-model:effort="currentEffort"
+            @open-llm-settings="settingsTab = 'llm'; settingsOpen = true"
             :active-custom-preset="activeCustomPreset"
             :custom-presets="config.llm.custom_presets ?? []"
+            :system-prompt="activeSystemPrompt"
             :temp-image-uri="tempImageUri"
             :active-diff="activeDiff"
+            :append-preview-translation="appendPreviewTranslation"
+            :append-preview-translating="appendPreviewTranslating"
             :llm-loading="llmLoading"
             @select-mode="onSelectMode"
             @load-custom-preset="onLoadCustomPreset"
@@ -1443,10 +1591,14 @@ onBeforeUnmount(() => {
             @cancel-llm="onCancelLlm"
             @apply-diff="onApplyDiff"
             @discard-diff="onDiscardDiff"
+            @translate-append-preview="onTranslateAppendPreview"
           />
         </div>
+        </Teleport>
 
-        <!-- 4. Slide-over Settings Drawer -->
+          </main>
+
+        <!-- 4. Settings panel shares the stage width with the editor. -->
         <SettingsDrawer
           v-model:open="settingsOpen"
           v-model:active-tab="settingsTab"
@@ -1454,16 +1606,39 @@ onBeforeUnmount(() => {
           :api="api"
           :dict-count="dictKeysRef.size"
           :is-dark="isDark"
+          @header-mousedown="onHeaderMouseDown"
           @preview-appearance="onPreviewAppearance"
           @config-updated="onConfigUpdated"
           @dict-synced="onDictSynced"
           @status="statusMessage = $event"
         />
-          </main>
         </ResizablePanel>
       </ResizablePanelGroup>
 
+      <div
+        ref="aiSidePanelEl"
+        v-show="aiDockLayout === 'right' && !aiDockCollapsed"
+        :style="{ width: `${aiSideWidth}px` }"
+        class="relative shrink-0 min-w-0 max-w-[50%] h-full border-l border-border bg-background"
+      >
+        <div
+          class="absolute top-0 bottom-0 -left-1 w-2 z-30 cursor-ew-resize hover:bg-primary/20"
+          :title="t('ai_resize_side')"
+          @mousedown="onAiSideResizeMouseDown"
+        />
+      </div>
+
       <!-- Bottom-Right Resize Handle -->
+      <div
+        class="absolute right-0 top-0 bottom-4 w-1.5 z-40 cursor-ew-resize hover:bg-primary/20"
+        :title="t('drag_to_resize_window')"
+        @mousedown="onResizeMouseDown($event, 'width')"
+      />
+      <div
+        class="absolute bottom-0 left-0 right-4 h-1.5 z-40 cursor-ns-resize hover:bg-primary/20"
+        :title="t('drag_to_resize_window')"
+        @mousedown="onResizeMouseDown($event, 'height')"
+      />
       <div
         ref="resizeHandleEl"
         class="absolute right-0.5 bottom-0.5 w-4 h-4 z-40 cursor-nwse-resize text-muted-foreground hover:text-foreground flex items-center justify-center opacity-70 hover:opacity-100"

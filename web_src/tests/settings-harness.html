@@ -1,0 +1,13 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><div id="app"></div>
+<script type="module">
+import {createApp,h} from 'vue';
+import EditorModal from '../src/components/editor/EditorModal.vue';
+import {VpeApiClient} from '../src/api/client';
+import {setLocale} from '../src/i18n';
+import '../src/styles.css';
+setLocale('zh-CN');
+const api=new VpeApiClient();
+const config=await api.getConfig();
+const app=createApp({render:()=>h(EditorModal,{api,config,initialText:'landscape, blue_sky, mountain',previewCollection:{items:[],active_index:0},dictKeys:new Set(['landscape','blue_sky','mountain']),initialBounds:{left:80,top:80,width:1100,height:720},onTextSync:text=>document.body.dataset.synced=text,onConfigUpdated:()=>{},onDictSynced:async()=>{},onClose:()=>app.unmount()})});
+app.mount('#app');
+</script></html>

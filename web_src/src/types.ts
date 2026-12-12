@@ -155,6 +155,9 @@ export interface EditorAppearanceConfig {
   active_inline_border_style?: ActiveInlineBorderStyle;
   active_inline_height_mode?: ActiveInlineHeightMode;
   active_inline_padding_x?: number;
+  focus_glow_color?: string;
+  focus_glow_strength?: number;
+  focus_glow_radius?: number;
   editor_font_size?: number;
   editor_line_height?: number;
   gutter_font_size?: number;
@@ -182,6 +185,9 @@ export const DEFAULT_EDITOR_APPEARANCE: EditorAppearanceConfig = {
   active_inline_border_style: "dashed",
   active_inline_height_mode: "fit_text",
   active_inline_padding_x: 0,
+  focus_glow_color: "#60a5fa",
+  focus_glow_strength: 35,
+  focus_glow_radius: 16,
   editor_font_size: 14.5,
   editor_line_height: 1.78,
   gutter_font_size: 11.5,
@@ -214,6 +220,16 @@ export interface FavoritesConfig {
   recent_added_count: number;
 }
 
+export interface LlmProvider {
+  type?: "openai" | "agy" | "codex";
+  id: string;
+  name: string;
+  base_url: string;
+  models: string[];
+  key_masked?: string;
+  efforts?: Record<string, string[]>;
+}
+
 export interface PublicConfig {
   dict_url: string;
   replace_underscore_with_space: boolean;
@@ -232,12 +248,18 @@ export interface PublicConfig {
     third_party_model: string;
   };
   llm: {
+    providers?: LlmProvider[];
     base_url: string;
     model: string;
     vision_model: string;
     timeout_seconds: number;
+    stream?: boolean;
+    chat_context_windows?: Record<string, number>;
+    chat_include_usage?: boolean;
     system_prompts?: Record<LLMPresetId, string>;
     default_system_prompts?: Record<LLMPresetId, string>;
+    user_prompts?: Record<LLMPresetId, string>;
+    default_user_prompts?: Record<LLMPresetId, string>;
     custom_presets?: CustomLLMPreset[];
   };
   secrets_status?: {

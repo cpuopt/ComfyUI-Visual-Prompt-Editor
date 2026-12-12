@@ -2,8 +2,11 @@ import { diffWords } from "diff";
 import { VpeApiClient } from "../api/client";
 import { LLMPresetId, TextRange } from "../types";
 
+export type AIApplyMode = "replace" | "append";
+
 export interface DiffPreviewSession {
   presetId: LLMPresetId;
+  applyMode: AIApplyMode;
   originalText: string;
   proposedText: string;
   targetRange: TextRange | null;
@@ -32,7 +35,10 @@ export class AICopilotController {
   }
 
   async runPreset(params: {
+    model?: string;
+    effort?: string;
     presetId: LLMPresetId;
+    applyMode?: AIApplyMode;
     selectedText: string;
     fullText: string;
     targetRange: TextRange | null;
@@ -48,6 +54,8 @@ export class AICopilotController {
       const resp = await this.api.runLlm(
         {
           preset_id: params.presetId,
+          model: params.model,
+          reasoning_effort: params.effort || undefined,
           selected_text: params.selectedText,
           full_text: params.fullText,
           instruction: params.instruction,
@@ -58,11 +66,13 @@ export class AICopilotController {
         controller.signal
       );
 
+      const applyMode: AIApplyMode = params.applyMode ?? "replace";
       const originalScope = !params.targetRange ? params.fullText : params.selectedText;
 
       const parts = diffWords(originalScope, resp.result_text);
       return {
         presetId: params.presetId,
+        applyMode,
         originalText: originalScope,
         proposedText: resp.result_text,
         targetRange: params.targetRange,
@@ -75,7 +85,18 @@ export class AICopilotController {
     }
   }
 
-  applyDiffToFullText(fullText: string, session: DiffPreviewSession): string {
+  applyDiffToFullText(
+    fullText: string,
+    session: DiffPreviewSession,
+    applyModeOverride?: AIApplyMode
+  ): string {
+    const effectiveMode = applyModeOverride ?? session.applyMode;
+    if (effectiveMode === "append") {
+      const incoming = session.proposedText.trim();
+      if (!incoming) return fullText;
+      if (!fullText.trim()) return incoming;
+      return fullText.endsWith("\n") ? `${fullText}${incoming}` : `${fullText}\n${incoming}`;
+    }
     if (!session.targetRange) {
       return session.proposedText;
     }

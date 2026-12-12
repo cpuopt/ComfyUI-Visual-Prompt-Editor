@@ -48,7 +48,7 @@ const emit = defineEmits<{
   (e: "remove-preview", index: number): void;
   (e: "clear-all-previews"): void;
   (e: "set-cover-preview", index: number): void;
-  (e: "heights-change", totalMinHeight: number): void;
+  (e: "request-height", height: number): void;
   (e: "open-editor"): void;
 }>();
 
@@ -98,11 +98,11 @@ const canAppendMore = computed(() => props.previews.length < MAX_PREVIEW_IMAGES)
 
 function evaluateLayoutOrientation() {
   const w = areaWidth.value;
-  const h = Math.max(120, areaHeight.value);
+  const h = areaHeight.value;
   if (w <= 0) return;
   const clampedAspect = Math.max(0.45, Math.min(2.2, imageAspect.value));
   const ratioThreshold = Math.max(1.25, Math.min(2.15, 0.95 + clampedAspect * 0.65));
-  const idealImgW = Math.max(116, Math.min(Math.round(h * clampedAspect), Math.round(w * 0.46)));
+  const idealImgW = Math.min(Math.round(h * clampedAspect), Math.round(w * 0.46));
   const minHorizontalW = Math.max(360, 190 + 8 + idealImgW);
   const enterThresholdW = Math.max(minHorizontalW, Math.round(h * ratioThreshold));
   const exitThresholdW = enterThresholdW - 24;
@@ -116,10 +116,8 @@ function evaluateLayoutOrientation() {
 
 const horizontalPreviewWidth = computed(() => {
   const clampedAspect = Math.max(0.45, Math.min(2.2, imageAspect.value));
-  const h = Math.max(120, areaHeight.value);
-  const w = Math.max(360, areaWidth.value);
-  const maxImgW = Math.max(116, Math.min(Math.round(w * 0.48), w - 198));
-  return Math.max(116, Math.min(Math.round(h * clampedAspect), maxImgW));
+  return Math.max(0, Math.min(Math.round(areaHeight.value * clampedAspect),
+    Math.round(areaWidth.value * 0.48), areaWidth.value - 198));
 });
 
 function onThumbLoad(e: Event) {
@@ -144,25 +142,23 @@ const hasClipboardContent = ref(true);
 const toastText = ref("");
 let toastTimer: number | null = null;
 
-function emitNeededHeight() {
-  const imgH = previewHeight.value ?? 120;
-  const stripExtra = hasMultiple.value ? 38 : 0;
-  emit("heights-change", promptHeight.value + imgH + stripExtra + 126);
+function requestHeight(prompt: number, preview: number) {
+  const area = mainAreaEl.value;
+  if (!area?.parentElement) return;
+  const controls = area.parentElement.clientHeight - area.clientHeight;
+  const strip = hasMultiple.value && preview > 0 ? 40 : 0;
+  emit("request-height", controls + prompt + preview + 26 + strip);
 }
-
-watch(hasMultiple, () => {
-  emitNeededHeight();
-});
 
 function startResizePrompt(e: MouseEvent) {
   if (e.button !== 0) return;
   e.preventDefault();
   e.stopPropagation();
   const startY = e.clientY;
-  const startH = promptHeight.value;
+  const startH = mainAreaEl.value?.querySelector("textarea")?.offsetHeight ?? promptHeight.value;
   const onMove = (ev: MouseEvent) => {
     promptHeight.value = Math.max(64, Math.min(520, Math.round(startH + (ev.clientY - startY))));
-    emitNeededHeight();
+    if (promptHeight.value > startH) requestHeight(promptHeight.value, 0);
   };
   const onUp = () => {
     window.removeEventListener("mousemove", onMove);
@@ -177,11 +173,13 @@ function startResizePreview(e: MouseEvent) {
   e.preventDefault();
   e.stopPropagation();
   const startY = e.clientY;
-  const currentRectH = previewBoxEl.value?.getBoundingClientRect().height ?? 140;
-  const startH = previewHeight.value ?? Math.round(currentRectH);
+  const startH = previewBoxEl.value?.offsetHeight ?? 0;
+  const prompt = mainAreaEl.value?.querySelector("textarea")?.offsetHeight ?? promptHeight.value;
   const onMove = (ev: MouseEvent) => {
-    previewHeight.value = Math.max(88, Math.min(640, Math.round(startH + (ev.clientY - startY))));
-    emitNeededHeight();
+    // Keep the visible split when dragging back out of a compressed card.
+    promptHeight.value = prompt;
+    previewHeight.value = Math.max(0, Math.min(640, Math.round(startH + (ev.clientY - startY))));
+    if (previewHeight.value > startH) requestHeight(prompt, previewHeight.value);
   };
   const onUp = () => {
     window.removeEventListener("mousemove", onMove);
@@ -444,14 +442,14 @@ onBeforeUnmount(() => {
 
 <template>
   <div
-    class="vpe-root dark w-full h-full min-h-0 flex flex-col gap-1.5 py-0.5 text-foreground select-none"
+    class="vpe-root dark w-full h-full min-w-0 min-h-0 flex flex-col gap-1.5 py-0.5 text-foreground select-none"
     @mousedown.stop
   >
     <!-- 1 & 2. Adaptive Main Area: Prompt Textarea + Image Preview -->
     <div
       ref="mainAreaEl"
       :class="[
-        'flex-1 min-h-0 flex',
+        'flex-1 min-w-0 min-h-0 flex',
         isHorizontal ? 'flex-row gap-2 items-stretch' : 'flex-col gap-1.5',
       ]"
     >
@@ -459,7 +457,7 @@ onBeforeUnmount(() => {
       <div
         :class="[
           'flex flex-col min-w-0',
-          isHorizontal ? 'flex-1 h-full min-h-0' : 'shrink-0',
+          isHorizontal ? 'flex-1 h-full min-h-0' : 'shrink-0 max-h-[calc(100%-18px)]',
         ]"
       >
         <textarea
@@ -474,7 +472,7 @@ onBeforeUnmount(() => {
           }"
           :class="[
             'w-full rounded-md border border-input px-2.5 py-1.5 font-mono text-foreground placeholder:text-muted-foreground shadow-xs outline-none resize-none overflow-y-auto focus-visible:ring-1 focus-visible:ring-ring select-text',
-            isHorizontal ? 'flex-1 min-h-0' : 'shrink-0',
+            isHorizontal ? 'flex-1 min-h-0' : 'min-h-0 shrink',
           ]"
           @input="emit('update:selfText', ($event.target as HTMLTextAreaElement).value)"
           @wheel.stop
@@ -493,8 +491,8 @@ onBeforeUnmount(() => {
       <div
         :style="isHorizontal ? { width: `${horizontalPreviewWidth}px` } : undefined"
         :class="[
-          'flex flex-col min-h-0 gap-1',
-          isHorizontal ? 'shrink-0 h-full' : previewHeight === null ? 'flex-1' : 'shrink-0',
+          'flex flex-col min-w-0 min-h-0 gap-1 overflow-hidden',
+          isHorizontal ? 'shrink h-full' : 'flex-1',
         ]"
       >
         <ContextMenu @update:open="probeClipboardOnMenuOpen">
@@ -505,9 +503,9 @@ onBeforeUnmount(() => {
               :style="!isHorizontal && previewHeight !== null ? { height: `${previewHeight}px` } : undefined"
               :title="previewSrc ? t('click_to_select_then_paste_with_ctrl') : t('click_to_select_then_paste_with_ctrl_309')"
               :class="[
-                'group relative w-full rounded-lg border border-dashed border-border bg-muted/40 flex items-center justify-center overflow-hidden p-1 cursor-pointer outline-none transition-all hover:border-ring',
+                'group relative w-full min-w-0 min-h-0 rounded-lg border border-dashed border-border bg-muted/40 flex items-center justify-center overflow-hidden cursor-pointer outline-none transition-colors hover:border-ring',
                 isPreviewFocused && 'border-solid border-[var(--vpe-highlight)] ring-2 ring-inset ring-[var(--vpe-highlight)] bg-[var(--vpe-highlight-soft)]',
-                isHorizontal ? 'flex-1 min-h-0' : previewHeight === null ? 'flex-1 min-h-[108px]' : 'shrink-0',
+                isHorizontal || previewHeight === null ? 'flex-1' : 'shrink',
               ]"
               @click="onPreviewClick"
               @focus="isPreviewFocused = true"
@@ -522,7 +520,7 @@ onBeforeUnmount(() => {
                   :alt="t('reference_image', safeActiveIndex + 1)"
                   decoding="async"
                   loading="lazy"
-                  class="w-full h-full max-w-full max-h-full object-contain block rounded-sm"
+                  class="w-full h-full min-w-0 min-h-0 max-w-full max-h-full object-contain block rounded-sm p-1"
                   @load="onThumbLoad"
                 />
 
@@ -687,8 +685,8 @@ onBeforeUnmount(() => {
 
         <!-- Compact Filmstrip (only shown when 2+ images exist) -->
         <div
-          v-if="hasMultiple"
-          class="flex items-center gap-1 overflow-x-auto py-0.5 shrink-0"
+          v-if="hasMultiple && (isHorizontal ? areaHeight >= 56 : areaHeight - promptHeight >= 82)"
+          class="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5 shrink-0"
           @wheel.stop
         >
           <div

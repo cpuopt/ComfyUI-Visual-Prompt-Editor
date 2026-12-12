@@ -1,0 +1,17 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Model Select Regression Harness</title><div id="app"></div>
+<script type="module">
+import {createApp,h,ref} from 'vue';
+import ChatPanel from '../src/components/editor/ChatPanel.vue';
+import SettingsDrawer from '../src/components/editor/SettingsDrawer.vue';
+import {VpeApiClient} from '../src/api/client';
+import {setLocale} from '../src/i18n';
+import '../src/styles.css';
+setLocale('zh-CN');
+const api=new VpeApiClient();
+const initial=await api.getConfig();
+createApp({setup(){const dark=ref(true),cfg=ref(initial);return()=>h('main',{class:['vpe-root',dark.value&&'dark'],style:'height:100dvh;box-sizing:border-box;background:var(--background);color:var(--foreground);padding:20px;display:flex;flex-direction:column'},[
+h('button',{id:'theme-toggle',onClick:()=>dark.value=!dark.value,style:'color:inherit;background:var(--muted);border:1px solid var(--border);padding:8px;width:120px;margin-bottom:12px'},'切换明暗'),
+h('div',{style:'display:flex;flex:1;min-height:0;gap:20px'},[
+h('section',{style:'display:flex;flex:1;min-width:0;padding:12px;border:1px solid var(--border);border-radius:8px'},[h(ChatPanel,{isDark:dark.value})]),
+h(SettingsDrawer,{open:true,activeTab:'llm',config:cfg.value,api,dictCount:0,isDark:dark.value,'onConfig-updated':value=>cfg.value=value})])]);}}).mount('#app');
+</script></html>

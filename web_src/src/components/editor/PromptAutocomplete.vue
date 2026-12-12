@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useModalOwner } from "../../modal/focus";
 import { t } from "@/i18n";
 import { computed, nextTick, ref, watch } from "vue";
 import { Star } from "@lucide/vue";
@@ -154,6 +155,7 @@ watch(
     });
   }
 );
+const modalOwner = useModalOwner();
 </script>
 
 <template>
@@ -161,6 +163,7 @@ watch(
     <div
       v-if="state.open && hasItems"
       data-vpe-autocomplete
+      :data-vpe-owner="modalOwner" data-vpe-overlay
       role="listbox"
       :style="menuPosition"
       :class="[

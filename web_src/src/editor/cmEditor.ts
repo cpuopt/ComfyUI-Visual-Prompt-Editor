@@ -804,6 +804,8 @@ export class VisualPromptCmEditor {
     anchorBottom: 0,
   };
   private readonly onEditorMouseDownCapture: (event: MouseEvent) => void;
+  private replayingMouseClick = false;
+  private cancelMouseGesture: (() => void) | null = null;
   private readonly onScrollerMouseMove: (event: MouseEvent) => void;
   private readonly onScrollerMouseLeave: () => void;
   private tailHoverEl: HTMLDivElement | null = null;
@@ -919,9 +921,7 @@ export class VisualPromptCmEditor {
             this.closeAutocomplete();
             return true;
           }
-          this.maybeInsertSpaceAfterBareComma();
-          this.cleanupUnusedTrailingNewline();
-          opts.fsm.onEscape();
+          this.commitPendingEdit();
           this.clearActiveSelection();
           this.view.contentDOM.blur();
           return true;
@@ -929,21 +929,12 @@ export class VisualPromptCmEditor {
       },
       {
         key: "Mod-a",
+        preventDefault: true,
+        stopPropagation: true,
         run: (view) => {
-          const active =
-            opts.fsm.getActiveRange() ??
-            (() => {
-              const sp = findActiveSpanAtPos(this.lastCst, view.state.selection.main.head);
-              return sp ? { from: sp.from, to: sp.to } : null;
-            })();
-          if (active && active.to > active.from) {
-            const docLen = view.state.doc.length;
-            const from = Math.max(0, Math.min(active.from, docLen));
-            const to = Math.max(from, Math.min(active.to, docLen));
-            view.dispatch({ selection: { anchor: from, head: to } });
-            return true;
-          }
-          return false;
+          this.closeAutocomplete();
+          view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+          return true;
         },
       },
       {
@@ -1350,6 +1341,68 @@ export class VisualPromptCmEditor {
       ) {
         return;
       }
+      if (!this.replayingMouseClick && event.detail === 1 && !event.shiftKey) {
+        const pos = this.view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+        const coords = pos === null ? null : this.view.coordsAtPos(pos, -1);
+        const isBlank = target === this.view.contentDOM ||
+          target === this.view.scrollDOM || target === this.view.dom ||
+          Boolean(target.closest(".vpe-cm-trailing-blank, .vpe-cm-trans-wrap"));
+        // posAtCoords snaps to the nearest caret. The left half of a glyph can
+        // therefore be several pixels to its right without being blank space.
+        // Leave text presses to CodeMirror, including its native drag selection.
+        const line = target.closest(".cm-line");
+        let isLineTail = false;
+        if (line && !isBlank && coords && event.clientX > coords.right + 1) {
+          const range = document.createRange();
+          range.selectNodeContents(line);
+          const rowY = (coords.top + coords.bottom) / 2;
+          isLineTail = !Array.from(range.getClientRects()).some(rect =>
+            rect.top <= rowY && rowY <= rect.bottom && rect.right >= event.clientX - 1
+          );
+        }
+        if (isBlank || isLineTail) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.cancelMouseGesture?.();
+          const anchor = pos ?? this.view.state.doc.length;
+          let dragging = false;
+          const move = (moveEvent: MouseEvent) => {
+            if (!dragging && Math.hypot(
+              moveEvent.clientX - event.clientX,
+              moveEvent.clientY - event.clientY
+            ) < 4) return;
+            dragging = true;
+            moveEvent.preventDefault();
+            const head = this.view.posAtCoords({
+              x: moveEvent.clientX, y: moveEvent.clientY,
+            }, false);
+            if (head === null) return;
+            this.view.focus();
+            this.view.dispatch({ selection: { anchor, head } });
+          };
+          const cleanup = () => {
+            window.removeEventListener("mousemove", move, true);
+            window.removeEventListener("mouseup", up, true);
+            window.removeEventListener("blur", cleanup);
+            this.cancelMouseGesture = null;
+          };
+          const up = () => {
+            cleanup();
+            if (dragging) return;
+            this.replayingMouseClick = true;
+            try {
+              this.onEditorMouseDownCapture(event);
+            } finally {
+              this.replayingMouseClick = false;
+            }
+          };
+          this.cancelMouseGesture = cleanup;
+          window.addEventListener("mousemove", move, true);
+          window.addEventListener("mouseup", up, true);
+          window.addEventListener("blur", cleanup);
+          return;
+        }
+      }
       // Clicks on the virtual first trailing blank line below content:
       // insert a trailing newline, place the caret on that blank line, and enter editing mode.
       if (target.closest(".vpe-cm-trailing-blank")) {
@@ -1598,6 +1651,16 @@ export class VisualPromptCmEditor {
         this.maybeInsertSpaceAfterBareComma();
         this.cleanupUnusedTrailingNewline();
         opts.fsm.onBlur(false);
+        // Clearing the semantic editing range also clears CodeMirror's text
+        // selection. Suppress cursor handling so collapsing it cannot reopen a range.
+        this.suppressDocEvent = true;
+        try {
+          this.view.dispatch({
+            selection: EditorSelection.cursor(this.view.state.selection.main.head),
+          });
+        } finally {
+          this.suppressDocEvent = false;
+        }
         this.clearActiveSelection();
         if (this.view.hasFocus) {
           this.view.contentDOM.blur();
@@ -1805,6 +1868,14 @@ export class VisualPromptCmEditor {
       this.lastInterleavedSignature = "";
       this.applyInterleavedDeterministic(false);
     }
+  }
+
+  // An internal toolbar can hold DOM focus while a range edit is still pending.
+  // Closing the editor in that state will not trigger another CodeMirror blur.
+  commitPendingEdit(): void {
+    this.maybeInsertSpaceAfterBareComma();
+    this.cleanupUnusedTrailingNewline();
+    this.opts.fsm.onEscape();
   }
 
   private cleanupUnusedTrailingNewline(): void {
@@ -2680,6 +2751,7 @@ export class VisualPromptCmEditor {
   }
 
   destroy(): void {
+    this.cancelMouseGesture?.();
     if (this.refineTimer !== null) window.clearTimeout(this.refineTimer);
     if (this.resizeTimer !== null) window.clearTimeout(this.resizeTimer);
     if (this.acTimer !== null) window.clearTimeout(this.acTimer);

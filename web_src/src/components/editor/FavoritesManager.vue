@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useModalOwner } from "../../modal/focus";
 import { t } from "@/i18n";
 import { computed, ref, watch } from "vue";
 import {
@@ -236,12 +237,14 @@ function formatTime(ts: number | null): string {
   const d = new Date(ts);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
+const modalOwner = useModalOwner();
 </script>
 
 <template>
   <Teleport to="body">
     <div
       v-if="open"
+      :data-vpe-owner="modalOwner"
       :class="[
         'vpe-root fixed inset-0 z-[10075] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4',
         isDark && 'dark',

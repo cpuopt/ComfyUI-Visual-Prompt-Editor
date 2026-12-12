@@ -12,6 +12,9 @@ from .asset_service import AssetError, AssetService, decode_data_uri_bytes
 from .dict_service import DictError, DictionaryService
 from .favorites_service import FavoritesError, FavoritesService
 from .llm_service import LLMError, LLMService
+from .chat_store import ChatError, ChatStore
+from .chat_service import ChatService
+from .chat_routes import register_chat_routes
 from .security import SecurityError
 from .storage import ConfigStore, NodePreviewStore, resolve_user_data_dir
 from .translation_service import TranslationError, TranslationService
@@ -38,6 +41,8 @@ class ServiceContainer:
         )
         self.llm_service = LLMService(self.config_store, self.asset_service)
         self.favorites_service = FavoritesService(self.data_dir)
+        self.chat_store = ChatStore(self.data_dir)
+        self.chat_service = ChatService(self.config_store, self.asset_service, self.chat_store)
 
 
 def _error_response(
@@ -91,7 +96,7 @@ def register_routes() -> bool:
                 latency_ms = int((time.perf_counter() - start) * 1000)
                 logger.info("op=%s request_id=%s status=ok latency_ms=%d", op_name, request_id, latency_ms)
                 return resp
-            except (AssetError, DictError, FavoritesError, TranslationError, LLMError) as exc:
+            except (AssetError, DictError, FavoritesError, TranslationError, LLMError, ChatError) as exc:
                 latency_ms = int((time.perf_counter() - start) * 1000)
                 logger.warning(
                     "op=%s request_id=%s code=%s latency_ms=%d msg=%s",
@@ -200,8 +205,9 @@ def register_routes() -> bool:
         body = await request.json() if request.can_read_body else {}
         base_url = str((body or {}).get("base_url") or "").strip() or None
         api_key = str((body or {}).get("api_key") or "").strip() or None
-        models = await services.llm_service.list_models(base_url=base_url, api_key=api_key)
-        return web.json_response({"ok": True, "request_id": request_id, "data": {"models": models}})
+        models = await services.llm_service.list_models(base_url=base_url, api_key=api_key,
+                                                       provider_id=str((body or {}).get("provider_id") or "legacy"))
+        return web.json_response({"ok": True, "request_id": request_id, "data": models})
 
     async def handle_asset_upload(request: Any, request_id: str) -> Any:
         include_thumb = request.query.get("thumb", "0") == "1"
@@ -358,6 +364,7 @@ def register_routes() -> bool:
             },
         )
 
+    register_chat_routes(routes, services, wrap_handler, web)
     routes.get(f"{API_PREFIX}/config")(wrap_handler("get_config", handle_get_config))
     routes.post(f"{API_PREFIX}/config")(wrap_handler("post_config", handle_post_config))
     routes.post(f"{API_PREFIX}/dict/sync")(wrap_handler("dict_sync", handle_dict_sync))

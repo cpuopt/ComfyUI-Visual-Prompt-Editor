@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import redact_value
+from .llm_providers import catalog, providers, secret_name
 
 DEFAULT_DICT_URL = (
     "https://raw.githubusercontent.com/ffdkj/"
@@ -37,6 +38,11 @@ DEFAULT_LLM_SYSTEM_PROMPTS: dict[str, str] = {
     ),
 }
 
+DEFAULT_LLM_USER_PROMPTS: dict[str, str] = {
+    "local_rewrite": "",
+    "image_reverse_infer": "",
+}
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "dict_url": DEFAULT_DICT_URL,
     "replace_underscore_with_space": True,
@@ -57,6 +63,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "active_inline_border_style": "dashed",
         "active_inline_height_mode": "fit_text",
         "active_inline_padding_x": 0,
+        "focus_glow_color": "#60a5fa",
+        "focus_glow_strength": 35,
+        "focus_glow_radius": 16,
         "editor_font_size": 14.5,
         "editor_line_height": 1.78,
         "gutter_font_size": 11.5,
@@ -105,8 +114,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "base_url": "https://api.openai.com/v1",
         "model": "gpt-4o-mini",
         "vision_model": "",
-        "timeout_seconds": 60,
+        "timeout_seconds": 180,
+        "stream": True,
         "system_prompts": dict(DEFAULT_LLM_SYSTEM_PROMPTS),
+        "user_prompts": dict(DEFAULT_LLM_USER_PROMPTS),
         "custom_presets": [],
     },
     "favorites": {
@@ -207,8 +218,8 @@ class ConfigStore:
             stored = json.loads(self.secrets_path.read_text(encoding="utf-8"))
             if isinstance(stored, dict):
                 result = dict(DEFAULT_SECRETS)
-                for key in DEFAULT_SECRETS:
-                    if isinstance(stored.get(key), str):
+                for key in stored:
+                    if (key in DEFAULT_SECRETS or key.startswith("llm_provider_")) and isinstance(stored[key], str):
                         result[key] = stored[key]
                 return result
         except Exception:
@@ -220,13 +231,24 @@ class ConfigStore:
         cfg = self.load_config()
         secrets = self.load_secrets()
         llm_cfg = cfg.setdefault("llm", {})
+        llm_cfg["providers"] = providers(llm_cfg)
+        for provider in llm_cfg["providers"]:
+            key = secrets.get(secret_name(provider["id"]), "")
+            provider["key_masked"] = redact_value(key) if key else ""
         llm_cfg["default_system_prompts"] = dict(DEFAULT_LLM_SYSTEM_PROMPTS)
+        llm_cfg["default_user_prompts"] = dict(DEFAULT_LLM_USER_PROMPTS)
         if not isinstance(llm_cfg.get("system_prompts"), dict):
             llm_cfg["system_prompts"] = dict(DEFAULT_LLM_SYSTEM_PROMPTS)
         else:
             for k, v in DEFAULT_LLM_SYSTEM_PROMPTS.items():
                 if not str(llm_cfg["system_prompts"].get(k, "")).strip():
                     llm_cfg["system_prompts"][k] = v
+        if not isinstance(llm_cfg.get("user_prompts"), dict):
+            llm_cfg["user_prompts"] = dict(DEFAULT_LLM_USER_PROMPTS)
+        else:
+            for k, v in DEFAULT_LLM_USER_PROMPTS.items():
+                if k not in llm_cfg["user_prompts"] or not isinstance(llm_cfg["user_prompts"].get(k), str):
+                    llm_cfg["user_prompts"][k] = v
         if not isinstance(llm_cfg.get("custom_presets"), list):
             llm_cfg["custom_presets"] = []
         else:
@@ -253,6 +275,7 @@ class ConfigStore:
         if isinstance(clean_payload.get("llm"), dict):
             llm_patch = dict(clean_payload["llm"])
             llm_patch.pop("default_system_prompts", None)
+            llm_patch.pop("default_user_prompts", None)
             if "custom_presets" in llm_patch and isinstance(llm_patch["custom_presets"], list):
                 sanitized_presets: list[dict[str, str]] = []
                 valid_modes = set(DEFAULT_LLM_SYSTEM_PROMPTS.keys())
@@ -278,17 +301,35 @@ class ConfigStore:
             clean_payload["llm"] = llm_patch
 
         updated_cfg = _deep_merge(cfg, clean_payload)
+        llm = updated_cfg["llm"]
+        before = dict(secrets)
+        if "providers" in llm:
+            llm["providers"] = providers(llm)
+            options = catalog(llm)
+            if llm.get("model") not in options:
+                llm["model"] = next(iter(options), "")
+            if llm.get("vision_model") not in options:
+                llm["vision_model"] = ""
+            endpoints = {p["id"]: p["base_url"] for p in llm["providers"]}
+            llm["base_url"] = endpoints.get("legacy", "")
+            # Credentials belong to the provider ID, even during a partial URL edit.
+            for old in providers(cfg["llm"]):
+                if old["id"] not in endpoints:
+                    secrets.pop(secret_name(old["id"]), None)
+            changes = incoming_secrets.get("provider_keys", {}) if isinstance(incoming_secrets, dict) else {}
+            if isinstance(changes, dict):
+                for pid, value in changes.items():
+                    if pid in endpoints and isinstance(value, str):
+                        secrets[secret_name(pid)] = value.strip()
         atomic_write_json(self.config_path, updated_cfg)
 
         if isinstance(incoming_secrets, dict):
-            secrets_changed = False
             for key in DEFAULT_SECRETS:
                 if key in incoming_secrets and isinstance(incoming_secrets[key], str):
                     # Allow explicit clear with empty string or update with new value
                     secrets[key] = incoming_secrets[key].strip()
-                    secrets_changed = True
-            if secrets_changed:
-                atomic_write_json(self.secrets_path, secrets)
+        if secrets != before:
+            atomic_write_json(self.secrets_path, secrets)
 
         return self.get_public_config()
 
