@@ -7,6 +7,20 @@ import { chatApi, isChatBusy, type ChatSummary, type Conversation, type ChatEven
 // One controller per ComfyUI frontend, shared by every editor/node entry point.
 const sessions = ref<ChatSummary[]>([]);
 const conversation = ref<Conversation | null>(null);
+const lastModel = ref("");
+try { lastModel.value = localStorage.getItem("vpe_chat_last_model") || ""; } catch { /* Optional. */ }
+const selectedModel = computed(() => {
+  const item = conversation.value;
+  if (item?.model) return item.model;
+  if (!item?.messages.length) return lastModel.value;
+  return [...item.messages].reverse().find(m => m.model_ref)?.model_ref || "";
+});
+
+async function createConversation() {
+  const item = await chatApi.create();
+  if (!lastModel.value) return item;
+  return chatApi.update(item.id, { action: "settings", revision: item.revision, model: lastModel.value });
+}
 const config = ref<PublicConfig | null>(null);
 const drafts = reactive<Record<string, string>>({});
 const runningId = ref<string | null>(null);
@@ -47,7 +61,7 @@ function serial<T>(fn: () => Promise<T>): Promise<T> {
 }
 async function ensure(): Promise<Conversation> {
   if (!conversation.value) {
-    const item = await chatApi.create();
+    const item = await createConversation();
     drafts[item.id] = drafts.new || "";
     delete drafts.new;
     apply(item);
@@ -82,7 +96,15 @@ async function initialize() {
 async function update(action: string, values: Record<string, unknown> = {}) {
   return serial(async () => {
     const item = await ensure();
-    try { const updated = await chatApi.update(item.id, { action, revision: item.revision, ...values }); apply(updated); return updated; }
+    try {
+      const updated = await chatApi.update(item.id, { action, revision: item.revision, ...values });
+      if (action === "settings" && values.model && updated.model) {
+        lastModel.value = updated.model;
+        try { localStorage.setItem("vpe_chat_last_model", updated.model); } catch { /* Optional. */ }
+      }
+      apply(updated);
+      return updated;
+    }
     catch (exc) { return recover(exc, item.id); }
   });
 }
@@ -110,7 +132,7 @@ async function switchTo(id: string) {
 }
 async function create() {
   if (conversation.value) await saveDraft();
-  return serial(async () => { apply(await chatApi.create(), true); error.value = ""; });
+  return serial(async () => { apply(await createConversation(), true); error.value = ""; });
 }
 async function upload(files: File[]) {
   await saveDraft();
@@ -129,8 +151,13 @@ async function generate(action = "send", values: Record<string, unknown> = {}) {
   if (draftTimer) { clearTimeout(draftTimer); draftTimer = null; }
   // Acquire the mutation queue only for the request snapshot, not for the entire stream.
   const { id, revision, text } = await serial(async () => {
-    const item = await ensure();
+    let item = await ensure();
     if (runningId.value || isChatBusy(item)) throw new Error(t("chat_other_running"));
+    if (!selectedModel.value) throw new Error(t("select_model"));
+    if (!item.model && !item.messages.length) {
+      item = await chatApi.update(item.id, { action: "settings", revision: item.revision, model: selectedModel.value });
+      apply(item);
+    }
     runningId.value = item.id; error.value = "";
     return { id: item.id, revision: item.revision, text: drafts[item.id] ?? item.draft };
   });
@@ -205,7 +232,7 @@ function acquire() {
   return () => { if (--viewers === 0 && poll) { clearInterval(poll); poll = null; } void saveDraft().catch(() => {}); };
 }
 
-export const chat = { sessions, conversation, config, drafts, runningId, error, pending, initialized, loading, activeBusy,
+export const chat = { sessions, conversation, selectedModel, config, drafts, runningId, error, pending, initialized, loading, activeBusy,
   initialize, acquire, setDraft, update, switchTo, create, upload, generate, stop, remove, captureError,
   reload: () => { init = null; return initialize(); },
   reloadConfig: async () => { config.value = await new VpeApiClient().getConfig(); } };

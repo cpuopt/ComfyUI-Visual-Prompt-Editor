@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { t } from "@/i18n";
-import { effortOptions, providersFor } from "@/ai/providers";
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { diffWords } from "diff";
+import { effortOptions, providersFor, modelLabel } from "@/ai/providers";
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { promptContext, readPromptKey } from "@/ai/promptContext";
 import { useModalFocus } from "../../modal/focus";
 import {
   Undo2,
   Redo2,
+  PanelLeftClose,
+  PanelLeftOpen,
   EyeOff,
   Rows3,
   Columns2,
@@ -22,8 +26,9 @@ import {
   Minimize2,
   Star,
 } from "@lucide/vue";
-import { AICopilotController, type AIApplyMode, type DiffPreviewSession } from "@/ai/copilot";
-import type { VpeApiClient } from "@/api/client";
+import { createNodeSession, type NodeSession } from "@/ai/nodeSession";
+import type { TaggerOptions, VpeApiClient } from "@/api/client";
+import TaggerDialog from "./TaggerDialog.vue";
 import {
   type ActiveSelectionInfo,
   type AutocompleteState,
@@ -73,9 +78,11 @@ const MIN_SHELL_HEIGHT = 440;
 const DOUBLE_FORMAT_WINDOW_MS = 2000;
 
 const props = defineProps<{
+  aiSession?: NodeSession;
   api: VpeApiClient;
   initialText: string;
   previewCollection: VpePreviewCollection;
+  tagOnOpen?: boolean;
   initialBounds?: VpeModalBounds | null;
   initialTranslationMode?: TranslationDisplayMode;
   dictKeys: Set<string>;
@@ -94,7 +101,11 @@ const previewCollectionRef = ref<VpePreviewCollection>(
   normalizePreviewCollection(props.previewCollection.items, props.previewCollection.active_index)
 );
 const dictKeysRef = ref<Set<string>>(props.dictKeys);
-const statusMessage = ref(t('ready'));
+const ai = props.aiSession ?? createNodeSession(props.api);
+const { statusMessage, activePreset, modelOverrides, efforts, aiApplyMode, activeCustomPreset,
+  instruction, useNodePreview, tempImageUri, activeDiff, appendPreviewTranslation,
+  appendPreviewTranslating, llmLoading, activeSystemPrompt, copilot, chatMode } = ai;
+if (!llmLoading.value) statusMessage.value = ai.lastError || (activeDiff.value ? t('ai_response_ready_for_review') : t('ready'));
 const isDark = ref(false);
 try {
   isDark.value = localStorage.getItem(THEME_STORAGE_KEY) === "dark";
@@ -218,7 +229,14 @@ function onInsertFavoriteFromManager(item: FavoriteItem) {
   view.focus();
   onFavoriteUsed(item);
 }
-const aiDockCollapsed = ref(true);
+const leftRailCollapsed = ref(false);
+const railStorageKey = "vpe_left_rail_collapsed";
+try { leftRailCollapsed.value = localStorage.getItem(railStorageKey) === "true"; } catch { /* Optional preference. */ }
+const railToggleLabel = computed(() => t(leftRailCollapsed.value ? "expand_left_rail" : "collapse_left_rail"));
+watch(leftRailCollapsed, collapsed => {
+  try { localStorage.setItem(railStorageKey, String(collapsed)); } catch { /* Optional preference. */ }
+});
+const aiDockCollapsed = ai.aiDockCollapsed;
 const aiDockLayout = ref<"bottom" | "right">("bottom");
 const aiSidePanelEl = ref<HTMLDivElement | null>(null);
 const aiSideWidth = ref(380);
@@ -255,11 +273,7 @@ function onAiSideResizeMouseDown(event: MouseEvent) {
   window.addEventListener("mouseup", stop);
   window.addEventListener("blur", stop);
 }
-const activePreset = ref<LLMPresetId>("local_rewrite");
-const modelOverrides = ref<Record<LLMPresetId, string>>({ local_rewrite: "", image_reverse_infer: "" });
-const efforts = ref<Record<string, string>>({});
-const currentModel = computed(() => modelOverrides.value[activePreset.value] ||
-  (activePreset.value === "image_reverse_infer" && config.value.llm.vision_model) || config.value.llm.model);
+const currentModel = computed(() => modelOverrides.value[activePreset.value]);
 const currentEffort = computed({
   get: () => {
     const value = efforts.value[`${activePreset.value}:${currentModel.value}`];
@@ -267,16 +281,6 @@ const currentEffort = computed({
   },
   set: (value: string) => { efforts.value[`${activePreset.value}:${currentModel.value}`] = value; },
 });
-const aiApplyMode = ref<AIApplyMode>("replace");
-const activeCustomPreset = ref<CustomLLMPreset | null>(null);
-const instruction = ref("");
-const useNodePreview = ref(true);
-const tempImageUri = ref<string | null>(null);
-const activeDiff = ref<DiffPreviewSession | null>(null);
-const appendPreviewTranslation = ref<string | null>(null);
-const appendPreviewTranslating = ref(false);
-const llmLoading = ref(false);
-let llmRequestSeq = 0;
 
 // Settings Drawer state
 const settingsOpen = ref(false);
@@ -362,6 +366,10 @@ const editorColorStyleVars = computed<Record<string, string>>(() => {
 
   const textColor = validColor(palette.text_color);
   if (textColor) vars["--vpe-editor-fg"] = textColor;
+  const tagColor = validColor(palette.tag_text_color);
+  const sentenceColor = validColor(palette.sentence_text_color);
+  if (tagColor) vars["--vpe-tag-fg"] = tagColor;
+  if (sentenceColor) vars["--vpe-sentence-fg"] = sentenceColor;
 
   const transText = validColor(palette.translation_text);
   if (transText) vars["--vpe-trans-text"] = transText;
@@ -455,8 +463,13 @@ const dockContainerEl = ref<HTMLDivElement | null>(null);
 
 // Core controllers
 const fsm = new EditStateMachine(props.initialText, props.dictKeys);
-const copilot = new AICopilotController(props.api);
+watch(() => !!activeDiff.value || (llmLoading.value && !ai.tagger), (preview, previous) => {
+  if (preview) fsm.enterDiffPreview();
+  else if (previous) fsm.exitDiffPreview();
+}, { immediate: true, flush: "sync" });
 let editor: VisualPromptCmEditor | null = null;
+const readPrompt = () => promptContext(editor?.getText() ?? "", dictKeysRef.value);
+provide(readPromptKey, readPrompt);
 let translation: TranslationController | null = null;
 let dockResizeObserver: ResizeObserver | null = null;
 
@@ -546,7 +559,7 @@ function renderTranslation(state: TranslationViewState) {
 
   if (state.mode === "interleaved") {
     editor?.setInterleavedSpanTranslations(state.spanEntries);
-    if (!state.loading && !state.error && !llmLoading.value) {
+    if (!state.loading && !state.error && !llmLoading.value && !activeDiff.value && !ai.lastError) {
       statusMessage.value = t('ready');
     }
     return;
@@ -557,7 +570,7 @@ function renderTranslation(state: TranslationViewState) {
     .filter(Boolean)
     .join("\n");
   editor?.setBlockTranslation(fullText);
-  if (!state.loading && !state.error && !llmLoading.value) {
+  if (!state.loading && !state.error && !llmLoading.value && !activeDiff.value && !ai.lastError) {
     statusMessage.value = t('ready');
   }
 }
@@ -703,28 +716,11 @@ function onRedo() {
   }
 }
 
-const activeSystemPrompt = computed(() => {
-  const mode = activePreset.value;
-  if (activeCustomPreset.value && activeCustomPreset.value.preset_id === mode) {
-    const customSys = activeCustomPreset.value.system_prompt?.trim();
-    if (customSys) return customSys;
-  }
-  return (
-    config.value.llm.system_prompts?.[mode] ||
-    config.value.llm.default_system_prompts?.[mode] ||
-    ""
-  );
-});
 
 // AI Dock handlers
 function onSelectMode(mode: LLMPresetId) {
   activePreset.value = mode;
-  if (activeCustomPreset.value && activeCustomPreset.value.preset_id !== mode) {
-    activeCustomPreset.value = null;
-  }
-  if (!activeCustomPreset.value) {
-    instruction.value = config.value.llm.user_prompts?.[mode] ?? "";
-  }
+  if (activeCustomPreset.value && activeCustomPreset.value.preset_id !== mode) onClearCustomPreset();
   aiDockRef.value?.focusInput();
 }
 
@@ -733,6 +729,7 @@ function onLoadCustomPreset(preset: CustomLLMPreset) {
     preset.preset_id === "image_reverse_infer" ? "image_reverse_infer" : "local_rewrite";
   activeCustomPreset.value = { ...preset, preset_id: normalizedMode };
   activePreset.value = normalizedMode;
+  activeSystemPrompt.value = preset.system_prompt ?? "";
   instruction.value = preset.instruction ?? "";
   statusMessage.value = t('loaded_preset', preset.name);
   aiDockRef.value?.focusInput();
@@ -740,8 +737,9 @@ function onLoadCustomPreset(preset: CustomLLMPreset) {
 
 function onClearCustomPreset() {
   activeCustomPreset.value = null;
-  instruction.value = config.value.llm.user_prompts?.[activePreset.value] ?? "";
-  statusMessage.value = t('restored_default_system_prompt');
+  activeSystemPrompt.value = "";
+  instruction.value = "";
+  statusMessage.value = t('preset_cleared');
 }
 
 function blobToDataUri(blob: Blob): Promise<string> {
@@ -760,7 +758,7 @@ async function onAttachVisionFile(file: Blob, sourceLabel: string) {
     tempImageUri.value = uri;
     useNodePreview.value = false;
     if (activePreset.value !== "image_reverse_infer") {
-      activePreset.value = "image_reverse_infer";
+      onSelectMode("image_reverse_infer");
     }
     statusMessage.value = sourceLabel;
   } catch {
@@ -782,20 +780,85 @@ function isAbortError(err: unknown): boolean {
 
 function onCancelLlm() {
   if (!llmLoading.value) return;
-  llmRequestSeq += 1;
+  const tagging = !!ai.tagger;
+  ai.tagger?.abort();
+  ai.tagger = null;
+  ai.seq += 1;
   copilot.cancel();
+  copilot.setTempImage(tempImageUri.value);
   llmLoading.value = false;
-  fsm.exitDiffPreview();
-  statusMessage.value = t('model_request_canceled');
+  statusMessage.value = tagging ? t('tagger_canceled') : t('model_request_canceled');
+}
+
+const taggerDialogOpen = ref(false);
+function onRunTagger() {
+  if (editor && !llmLoading.value && !activeDiff.value && getActivePreviewItem(previewCollectionRef.value)) {
+    taggerDialogOpen.value = true;
+  }
+}
+
+async function startTagger(settings: TaggerOptions) {
+  taggerDialogOpen.value = false;
+  if (!editor || llmLoading.value || activeDiff.value) return;
+  const item = getActivePreviewItem(previewCollectionRef.value);
+  if (!item) return;
+  const request = new AbortController();
+  editor.commitPendingEdit();
+  const originalText = editor.getText();
+  ai.tagger = request;
+  ai.lastError = "";
+  llmLoading.value = true;
+  statusMessage.value = t("tagger_running");
+  try {
+    let hash = item.asset_hash;
+    if (!hash && item.inline_base64?.startsWith("data:image/")) {
+      const image = await fetch(item.inline_base64, { signal: request.signal });
+      hash = (await props.api.uploadImageBlob(await image.blob(), false)).asset_hash;
+    }
+    if (!hash) throw new Error(t("tagger_missing_image"));
+    const result = await props.api.runTagger(hash, request.signal, settings);
+    if (request.signal.aborted) return;
+    const current = getActivePreviewItem(previewCollectionRef.value);
+    if (current?.id !== item.id || current.asset_hash !== item.asset_hash || current.inline_base64 !== item.inline_base64) {
+      statusMessage.value = t("tagger_changed");
+      return;
+    }
+    if (!result.tags.length) {
+      statusMessage.value = t("tagger_empty");
+      return;
+    }
+    const proposedText = result.tags.map(tag => config.value.replace_underscore_with_space
+      ? tag.replace(/_/g, " ") : tag).join(config.value.auto_space_after_comma === false ? "," : ", ");
+    appendPreviewTranslation.value = null;
+    activeDiff.value = {
+      presetId: "tagger", applyMode: "append", originalText, proposedText, targetRange: null,
+      parts: diffWords(originalText, proposedText),
+    };
+    statusMessage.value = t("tagger_ready", String(result.tags.length));
+  } catch (err) {
+    if (!request.signal.aborted) {
+      ai.lastError = err instanceof Error ? err.message : t("tagger_failed");
+      statusMessage.value = ai.lastError;
+    }
+  } finally {
+    if (ai.tagger === request) {
+      ai.tagger = null;
+      llmLoading.value = false;
+    }
+  }
 }
 
 async function onRunLlm() {
-  if (!editor) return;
+  if (!editor || llmLoading.value || activeDiff.value?.presetId === "tagger") return;
   const presetId = activePreset.value;
+  if (!modelLabel(providersFor(config.value.llm), currentModel.value)) {
+    statusMessage.value = t(currentModel.value ? "model_unavailable" : "select_model");
+    return;
+  }
   const { text: selectedText, range } = editor.getSelectedOrActiveText();
   const instr = instruction.value.trim();
 
-  if (presetId === "local_rewrite" && !instr && !selectedText.trim() && !editor.getText().trim()) {
+  if (presetId === "local_rewrite" && !instr && !activeSystemPrompt.value.trim() && !selectedText.trim() && !editor.getText().trim()) {
     statusMessage.value = t('enter_a_prompt_or_instructions_first');
     aiDockRef.value?.focusInput();
     return;
@@ -819,52 +882,52 @@ async function onRunLlm() {
     copilot.setTempImage(null);
   }
 
-  const seq = ++llmRequestSeq;
+  const seq = ++ai.seq;
+  ai.lastError = "";
   llmLoading.value = true;
   const modeLabel = presetId === "image_reverse_infer" ? t('reverse_prompt') : t('edit');
   statusMessage.value = t('calling_model', modeLabel);
   try {
-    fsm.enterDiffPreview();
+    const context = readPrompt();
     const session = await copilot.runPreset({
       presetId,
-      model: currentModel.value || undefined,
+      model: currentModel.value,
       effort: currentEffort.value,
       applyMode: aiApplyMode.value,
       selectedText,
-      fullText: editor.getText(),
+      fullText: context.full_text,
+      tags: context.tags,
       targetRange: range,
       instruction: instr,
-      systemPromptOverride:
-        activeCustomPreset.value && activeCustomPreset.value.preset_id === presetId
-          ? activeCustomPreset.value.system_prompt || undefined
-          : undefined,
+      systemPromptOverride: activeSystemPrompt.value.trim() || undefined,
       nodeAssetHash,
     });
-    if (seq !== llmRequestSeq) return;
+    if (seq !== ai.seq) return;
     appendPreviewTranslation.value = null;
     activeDiff.value = session;
     statusMessage.value = t('ai_response_ready_for_review');
   } catch (err: unknown) {
-    if (seq !== llmRequestSeq) return;
-    fsm.exitDiffPreview();
+    if (seq !== ai.seq) return;
     if (isAbortError(err)) {
       statusMessage.value = t('model_request_canceled');
     } else {
-      statusMessage.value = err instanceof Error ? t('model_error', err.message) : t('model_request_failed');
+      ai.lastError = err instanceof Error ? t('model_error', err.message) : t('model_request_failed');
+      statusMessage.value = ai.lastError;
     }
   } finally {
-    copilot.setTempImage(savedTemp);
-    if (seq === llmRequestSeq) {
+    if (seq === ai.seq) {
+      copilot.setTempImage(savedTemp);
       llmLoading.value = false;
     }
   }
 }
 
 function onDiscardDiff() {
+  ai.lastError = "";
+  const tagging = activeDiff.value?.presetId === "tagger";
   activeDiff.value = null;
   appendPreviewTranslation.value = null;
-  fsm.exitDiffPreview();
-  statusMessage.value = t('discarded_ai_changes');
+  statusMessage.value = tagging ? t("tagger_canceled") : t('discarded_ai_changes');
 }
 
 async function onTranslateAppendPreview() {
@@ -873,7 +936,8 @@ async function onTranslateAppendPreview() {
     appendPreviewTranslation.value = null;
     return;
   }
-  const text = activeDiff.value.proposedText.trim();
+  const session = activeDiff.value;
+  const text = session.proposedText.trim();
   if (!text) return;
   appendPreviewTranslating.value = true;
   try {
@@ -881,6 +945,7 @@ async function onTranslateAppendPreview() {
       [{ id: "append_preview", kind: "sentence", text }],
       0
     );
+    if (session !== activeDiff.value) return;
     const zh = res.translations?.append_preview?.zh?.trim() || "";
     if (zh) {
       appendPreviewTranslation.value = zh;
@@ -896,12 +961,21 @@ async function onTranslateAppendPreview() {
 
 function onApplyDiff() {
   if (!activeDiff.value || !editor) return;
-  const merged = copilot.applyDiffToFullText(editor.getText(), activeDiff.value, aiApplyMode.value);
+  const tagging = activeDiff.value.presetId === "tagger";
+  const mode = tagging ? activeDiff.value.applyMode : aiApplyMode.value;
+  const range = activeDiff.value.targetRange;
+  const text = editor.getText();
+  if (mode === "replace" && (range ? text.slice(range.from, range.to) : text) !== activeDiff.value.originalText) {
+    statusMessage.value = t("ai_source_changed");
+    return;
+  }
+  const merged = copilot.applyDiffToFullText(editor.getText(), activeDiff.value, mode);
+  ai.lastError = "";
   editor.replaceDocSilently(merged);
   fsm.exitDiffPreview(merged);
   activeDiff.value = null;
   appendPreviewTranslation.value = null;
-  statusMessage.value = t('applied_ai_changes_as_one_undo_step');
+  statusMessage.value = tagging ? t("tagger_applied") : t('applied_ai_changes_as_one_undo_step');
 }
 
 function onConfigUpdated(updated: PublicConfig) {
@@ -913,7 +987,14 @@ function onConfigUpdated(updated: PublicConfig) {
     const refreshed = (updated.llm.custom_presets ?? []).find(
       (item) => item.id === activeCustomPreset.value?.id
     );
-    activeCustomPreset.value = refreshed ?? null;
+    const previous = activeCustomPreset.value;
+    if (refreshed && refreshed.preset_id === activePreset.value) {
+      if (activeSystemPrompt.value === previous.system_prompt) activeSystemPrompt.value = refreshed.system_prompt;
+      if (instruction.value === previous.instruction) instruction.value = refreshed.instruction;
+      activeCustomPreset.value = refreshed;
+    } else {
+      activeCustomPreset.value = null;
+    }
   }
 }
 
@@ -1152,7 +1233,7 @@ const editorScrollHandler = () => {
   editor?.refreshAutocompleteAnchor();
 };
 
-watch([aiDockLayout, aiDockCollapsed], () => {
+watch([aiDockLayout, aiDockCollapsed, leftRailCollapsed], () => {
   updateDockClearance();
   scheduleFloatingToolbarPos(true);
 }, { flush: "post" });
@@ -1240,6 +1321,7 @@ onMounted(() => {
   if (transMode.value !== "off") {
     void translation.translateOnCommit(parsePromptCst(props.initialText, dictKeysRef.value), false);
   }
+  if (props.tagOnOpen) onRunTagger();
 });
 
 onBeforeUnmount(() => {
@@ -1255,7 +1337,6 @@ onBeforeUnmount(() => {
   window.removeEventListener("resize", windowResizeHandler);
   dockResizeObserver?.disconnect();
   translation?.cancelInFlight();
-  copilot.cancel();
   editor?.destroy();
 });
 </script>
@@ -1275,13 +1356,16 @@ onBeforeUnmount(() => {
     >
       <ResizablePanelGroup direction="horizontal" auto-save-id="vpe_modal_left_rail" class="flex-1 min-w-0 min-h-0">
         <!-- 1. Left Rail (Resizable) -->
-        <ResizablePanel :default-size="22" :min-size="14" :max-size="45" class="min-w-0 min-h-0 flex">
+        <ResizablePanel v-show="!leftRailCollapsed" :default-size="22" :min-size="14" :max-size="45" class="min-w-0 min-h-0 flex">
           <div ref="leftRailWrapEl" class="w-full h-full flex min-w-0 min-h-0">
             <LeftRail
+              :api="api"
               :preview-collection="previewCollectionRef"
               :active-selection="activeSelection"
               :status-message="statusMessage"
               :llm-loading="llmLoading"
+              :has-diff="!!activeDiff"
+              @run-tagger="onRunTagger"
               :is-dark="isDark"
               @token-input="editor?.replaceActiveRangeLive($event)"
               @composition-start="fsm.setComposing(true)"
@@ -1301,7 +1385,7 @@ onBeforeUnmount(() => {
           </div>
         </ResizablePanel>
 
-        <ResizableHandle with-handle />
+        <ResizableHandle v-show="!leftRailCollapsed" with-handle />
 
         <!-- 2. Main Stage -->
         <ResizablePanel :default-size="78" :min-size="55" class="min-w-0 min-h-0 flex">
@@ -1312,8 +1396,19 @@ onBeforeUnmount(() => {
           class="min-h-12 px-4 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 bg-background shrink-0 cursor-move select-none"
           @mousedown="onHeaderMouseDown"
         >
-          <!-- Left: Undo / Redo -->
+          <!-- Keep the rail toggle reachable when the panel is hidden. -->
           <div class="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              :title="railToggleLabel"
+              :aria-label="railToggleLabel"
+              :aria-expanded="!leftRailCollapsed"
+              @click="leftRailCollapsed = !leftRailCollapsed"
+            >
+              <PanelLeftOpen v-if="leftRailCollapsed" />
+              <PanelLeftClose v-else />
+            </Button>
             <Button
               variant="ghost"
               size="icon"
@@ -1557,12 +1652,14 @@ onBeforeUnmount(() => {
         <Teleport :to="aiSidePanelEl ?? 'body'" :disabled="aiDockLayout !== 'right' || aiDockCollapsed || !aiSidePanelEl">
         <div ref="dockContainerEl" :class="aiDockLayout === 'right' && !aiDockCollapsed ? 'h-full min-h-0' : ''">
           <AiCommandDock
+            v-model:chat-mode="chatMode"
             ref="aiDockRef"
             :is-dark="isDark"
             :layout="aiDockCollapsed ? 'bottom' : aiDockLayout"
             @toggle-layout="aiDockLayout = aiDockLayout === 'bottom' ? 'right' : 'bottom'"
             v-model:collapsed="aiDockCollapsed"
             v-model:apply-mode="aiApplyMode"
+            @tagger-mode="mode => { if (activeDiff?.presetId === 'tagger') activeDiff.applyMode = mode; }"
             v-model:instruction="instruction"
             v-model:use-node-preview="useNodePreview"
             :active-preset="activePreset"
@@ -1572,7 +1669,7 @@ onBeforeUnmount(() => {
             @open-llm-settings="settingsTab = 'llm'; settingsOpen = true"
             :active-custom-preset="activeCustomPreset"
             :custom-presets="config.llm.custom_presets ?? []"
-            :system-prompt="activeSystemPrompt"
+            v-model:system-prompt="activeSystemPrompt"
             :temp-image-uri="tempImageUri"
             :active-diff="activeDiff"
             :append-preview-translation="appendPreviewTranslation"
@@ -1650,6 +1747,13 @@ onBeforeUnmount(() => {
         </svg>
       </div>
     </div>
+
+    <TaggerDialog
+      v-if="taggerDialogOpen"
+      :is-dark="isDark"
+      @cancel="taggerDialogOpen = false"
+      @start="startTagger"
+    />
 
     <ConfirmDialog
       v-model:open="splitSentencesConfirmOpen"

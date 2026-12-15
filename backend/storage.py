@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import redact_value
-from .llm_providers import catalog, providers, secret_name
+from .llm_providers import providers, secret_name
 
 DEFAULT_DICT_URL = (
     "https://raw.githubusercontent.com/ffdkj/"
@@ -21,27 +21,8 @@ LEGACY_PRESET_ALIASES: dict[str, str] = {
     "cn_to_prompt": "local_rewrite",
 }
 
-DEFAULT_LLM_SYSTEM_PROMPTS: dict[str, str] = {
-    "local_rewrite": (
-        "You are an expert Stable Diffusion / Danbooru prompt editor and writer. "
-        "Modify, rewrite, polish, or translate the user's Chinese/English instruction and prompt text into high-precision English Danbooru tags and/or natural language sentences. "
-        "If a specific selected segment is provided alongside a full prompt context, output ONLY the replacement text for the selected segment while preserving its syntactic style and compatibility with the surrounding prompt. "
-        "If modifying the full prompt or generating from a Chinese description, preserve tag lines (comma-separated) vs natural language sentence lines (ending with periods) and ComfyUI weight syntax. "
-        "Output ONLY the resulting prompt text without commentary or markdown fences."
-    ),
-    "image_reverse_infer": (
-        "You are an expert anime/illustration visual prompt reverse-engineering assistant. "
-        "Inspect the provided reference image together with the user's selected prompt context and produce an accurate, "
-        "refined English prompt (Danbooru tags and/or descriptive sentences matching the existing style) that captures "
-        "the visual subject, pose, clothing, lighting, composition, and mood. "
-        "Output ONLY the resulting prompt text without commentary or markdown fences."
-    ),
-}
-
-DEFAULT_LLM_USER_PROMPTS: dict[str, str] = {
-    "local_rewrite": "",
-    "image_reverse_infer": "",
-}
+LLM_MODES = ("local_rewrite", "image_reverse_infer")
+_OBSOLETE_PROMPT_KEYS = ("system_prompts", "user_prompts", "default_system_prompts", "default_user_prompts")
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "dict_url": DEFAULT_DICT_URL,
@@ -80,6 +61,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "light": {
                 "editor_bg": "",
                 "text_color": "",
+                "tag_text_color": "",
+                "sentence_text_color": "",
                 "translation_text": "",
                 "gutter_text": "",
                 "active_gutter_text": "",
@@ -92,6 +75,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "dark": {
                 "editor_bg": "",
                 "text_color": "",
+                "tag_text_color": "",
+                "sentence_text_color": "",
                 "translation_text": "",
                 "gutter_text": "",
                 "active_gutter_text": "",
@@ -112,12 +97,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "llm": {
         "base_url": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "model": "",
         "vision_model": "",
         "timeout_seconds": 180,
         "stream": True,
-        "system_prompts": dict(DEFAULT_LLM_SYSTEM_PROMPTS),
-        "user_prompts": dict(DEFAULT_LLM_USER_PROMPTS),
         "custom_presets": [],
     },
     "favorites": {
@@ -231,24 +214,13 @@ class ConfigStore:
         cfg = self.load_config()
         secrets = self.load_secrets()
         llm_cfg = cfg.setdefault("llm", {})
+        for key in _OBSOLETE_PROMPT_KEYS:
+            llm_cfg.pop(key, None)
         llm_cfg["providers"] = providers(llm_cfg)
+        llm_cfg["model"] = llm_cfg["vision_model"] = ""
         for provider in llm_cfg["providers"]:
             key = secrets.get(secret_name(provider["id"]), "")
             provider["key_masked"] = redact_value(key) if key else ""
-        llm_cfg["default_system_prompts"] = dict(DEFAULT_LLM_SYSTEM_PROMPTS)
-        llm_cfg["default_user_prompts"] = dict(DEFAULT_LLM_USER_PROMPTS)
-        if not isinstance(llm_cfg.get("system_prompts"), dict):
-            llm_cfg["system_prompts"] = dict(DEFAULT_LLM_SYSTEM_PROMPTS)
-        else:
-            for k, v in DEFAULT_LLM_SYSTEM_PROMPTS.items():
-                if not str(llm_cfg["system_prompts"].get(k, "")).strip():
-                    llm_cfg["system_prompts"][k] = v
-        if not isinstance(llm_cfg.get("user_prompts"), dict):
-            llm_cfg["user_prompts"] = dict(DEFAULT_LLM_USER_PROMPTS)
-        else:
-            for k, v in DEFAULT_LLM_USER_PROMPTS.items():
-                if k not in llm_cfg["user_prompts"] or not isinstance(llm_cfg["user_prompts"].get(k), str):
-                    llm_cfg["user_prompts"][k] = v
         if not isinstance(llm_cfg.get("custom_presets"), list):
             llm_cfg["custom_presets"] = []
         else:
@@ -274,11 +246,10 @@ class ConfigStore:
         clean_payload.pop("secrets_status", None)
         if isinstance(clean_payload.get("llm"), dict):
             llm_patch = dict(clean_payload["llm"])
-            llm_patch.pop("default_system_prompts", None)
-            llm_patch.pop("default_user_prompts", None)
+            for key in _OBSOLETE_PROMPT_KEYS:
+                llm_patch.pop(key, None)
             if "custom_presets" in llm_patch and isinstance(llm_patch["custom_presets"], list):
                 sanitized_presets: list[dict[str, str]] = []
-                valid_modes = set(DEFAULT_LLM_SYSTEM_PROMPTS.keys())
                 for item in llm_patch["custom_presets"]:
                     if not isinstance(item, dict):
                         continue
@@ -286,7 +257,7 @@ class ConfigStore:
                     name = str(item.get("name", "")).strip()
                     raw_mode = str(item.get("preset_id", "local_rewrite")).strip()
                     mode = LEGACY_PRESET_ALIASES.get(raw_mode, raw_mode)
-                    if not pid or not name or mode not in valid_modes:
+                    if not pid or not name or mode not in LLM_MODES:
                         continue
                     sanitized_presets.append(
                         {
@@ -305,11 +276,7 @@ class ConfigStore:
         before = dict(secrets)
         if "providers" in llm:
             llm["providers"] = providers(llm)
-            options = catalog(llm)
-            if llm.get("model") not in options:
-                llm["model"] = next(iter(options), "")
-            if llm.get("vision_model") not in options:
-                llm["vision_model"] = ""
+            llm["model"] = llm["vision_model"] = ""
             endpoints = {p["id"]: p["base_url"] for p in llm["providers"]}
             llm["base_url"] = endpoints.get("legacy", "")
             # Credentials belong to the provider ID, even during a partial URL edit.

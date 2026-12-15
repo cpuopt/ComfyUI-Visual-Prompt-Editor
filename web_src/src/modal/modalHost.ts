@@ -1,3 +1,4 @@
+import type { NodeSession } from "../ai/nodeSession";
 import { createApp, h, type App } from "vue";
 import { VpeApiClient } from "../api/client";
 import EditorModal from "../components/editor/EditorModal.vue";
@@ -9,9 +10,11 @@ import {
 } from "../types";
 
 export interface ModalHostParams {
+  aiSession?: NodeSession;
   api: VpeApiClient;
   initialText: string;
   previewCollection: VpePreviewCollection;
+  tagOnOpen?: boolean;
   initialBounds?: VpeModalBounds | null;
   initialTranslationMode?: TranslationDisplayMode;
   dictKeys: Set<string>;
@@ -55,8 +58,10 @@ export class VisualPromptModalHost {
             self.vmRef = (instance as EditorModalExposed | null) ?? null;
           },
           api: params.api,
+          aiSession: params.aiSession,
           initialText: params.initialText,
           previewCollection: params.previewCollection,
+          tagOnOpen: params.tagOnOpen,
           initialBounds: params.initialBounds,
           initialTranslationMode: params.initialTranslationMode,
           dictKeys: params.dictKeys,

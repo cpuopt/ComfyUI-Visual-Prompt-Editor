@@ -317,7 +317,7 @@ class TranslationService:
 
         llm_cfg = cfg.get("llm", {})
         try:
-            provider, model = connection_for(llm_cfg, secrets, llm_cfg.get("model"))
+            provider, model = connection_for(llm_cfg, secrets, cfg.get("translation", {}).get("llm_model"))
         except LLMError as exc:
             raise TranslationError(exc.code, exc.message, exc.status, exc.retryable) from exc
 
@@ -363,7 +363,7 @@ class TranslationService:
         if provider == "third_party":
             provider_key = f"third_party:{trans_cfg.get('third_party_url', '')}"
         elif provider == "llm":
-            provider_key = f"llm:{cfg.get('llm', {}).get('model', '')}"
+            provider_key = f"llm:{trans_cfg.get('llm_model', '')}"
         else:
             provider_key = f"free:{provider}"
 

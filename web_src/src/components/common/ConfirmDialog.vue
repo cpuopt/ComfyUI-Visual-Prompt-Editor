@@ -10,6 +10,7 @@ const props = withDefaults(
     title: string;
     description?: string;
     confirmText?: string;
+    confirmDisabled?: boolean;
     cancelText?: string;
     destructive?: boolean;
     isDark?: boolean;
@@ -77,12 +78,14 @@ const modalOwner = useModalOwner();
           </p>
         </div>
 
+        <slot />
         <div class="flex items-center justify-end gap-2 pt-1">
           <Button variant="outline" size="sm" @click="close">
             {{ cancelText ?? t('cancel') }}
           </Button>
           <Button
             :variant="destructive ? 'destructive' : 'default'"
+            :disabled="confirmDisabled"
             size="sm"
             @click="handleConfirm"
           >

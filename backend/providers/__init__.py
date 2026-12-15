@@ -19,5 +19,5 @@ def create_provider(row, secrets, base_url=None, api_key=None) -> Provider:
 def connection_for(llm, secrets, ref):
     row, model = catalog(llm).get(ref, (None, ""))
     if not row:
-        raise LLMError("LLM_NOT_CONFIGURED", "Select a configured model in LLM settings.", 400, False)
+        raise LLMError("LLM_NOT_CONFIGURED", "Select an available model before continuing.", 400, False)
     return create_provider(row, secrets), model

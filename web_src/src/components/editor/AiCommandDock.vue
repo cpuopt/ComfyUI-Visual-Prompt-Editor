@@ -20,7 +20,7 @@ import {
 import ChatPanel from "./ChatPanel.vue";
 import ModelSelect from "@/components/common/ModelSelect.vue";
 import EffortSelect from "@/components/common/EffortSelect.vue";
-import { providersFor, modelLabel, modelGroups } from "@/ai/providers";
+import { providersFor, modelGroups } from "@/ai/providers";
 import type { PublicConfig } from "@/types";
 import type { AIApplyMode, DiffPreviewSession } from "@/ai/copilot";
 import type { CustomLLMPreset, LLMPresetId } from "@/types";
@@ -74,7 +74,9 @@ const emit = defineEmits<{
   (e: "update:collapsed", value: boolean): void;
   (e: "toggle-layout"): void;
   (e: "update:applyMode", value: AIApplyMode): void;
+  (e: "tagger-mode", value: AIApplyMode): void;
   (e: "update:instruction", value: string): void;
+  (e: "update:systemPrompt", value: string): void;
   (e: "update:useNodePreview", value: boolean): void;
   (e: "select-mode", mode: LLMPresetId): void;
   (e: "load-custom-preset", preset: CustomLLMPreset): void;
@@ -94,8 +96,6 @@ const emit = defineEmits<{
 
 const dockWrapEl = ref<HTMLDivElement | null>(null);
 const providers = computed(() => providersFor(props.llm));
-const defaultRef = computed(() => (props.activePreset === "image_reverse_infer" && props.llm.vision_model) || props.llm.model);
-const defaultModel = computed(() => modelLabel(providers.value, defaultRef.value));
 const dockCardEl = ref<HTMLElement | null>(null);
 const userPromptEl = ref<HTMLDivElement | null>(null);
 const fileInputEl = ref<HTMLInputElement | null>(null);
@@ -105,12 +105,12 @@ const dropdownWrapEl = ref<HTMLDivElement | null>(null);
 const isResizingDock = ref(false);
 const dockHeight = ref<number | null>(null);
 const chatPanelRef = ref<InstanceType<typeof ChatPanel> | null>(null);
-const chatMode = ref(false);
+const chatMode = defineModel<boolean>("chatMode", { default: false });
+const tagging = computed(() => props.activeDiff?.presetId === "tagger");
+const diffMode = computed(() => tagging.value ? props.activeDiff?.applyMode : props.applyMode);
 let editDockHeight: number | null = null;
-try { chatMode.value = localStorage.getItem("vpe_ai_chat_mode") === "true"; } catch { /* Optional UI preference. */ }
 function defaultChatHeight() { return Math.max(300, Math.min(540, Math.floor(window.innerHeight * 0.55))); }
 watch(chatMode, (value, previous) => {
-  try { localStorage.setItem("vpe_ai_chat_mode", String(value)); } catch { /* Optional UI preference. */ }
   if (value) {
     editDockHeight = dockHeight.value;
     let saved = 0;
@@ -291,11 +291,22 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
   >
     <!-- Diff Preview Sheet -->
     <Card
-      v-if="activeDiff && !chatMode"
+      v-if="activeDiff && (tagging || !chatMode)"
       class="w-full shrink-0 pointer-events-auto border-primary/50 p-2.5 shadow-lg flex flex-wrap items-center justify-between gap-3 bg-card"
     >
-      <div class="font-mono text-xs leading-relaxed whitespace-pre-wrap max-h-[160px] overflow-y-auto flex-1">
-        <template v-if="applyMode === 'append'">
+      <div v-if="tagging" class="w-full flex items-center justify-between gap-2 text-xs">
+        <strong>{{ t('tagger') }}</strong>
+        <div class="flex gap-1 rounded-md bg-muted p-0.5">
+          <Button v-for="mode in (['append', 'replace'] as const)" :key="mode" size="xs"
+            :variant="diffMode === mode ? 'default' : 'ghost'" :aria-pressed="diffMode === mode"
+            @click="emit('tagger-mode', mode)">
+            {{ mode === 'append' ? t('append_mode') : t('replace_mode') }}
+          </Button>
+        </div>
+      </div>
+      <div class="font-mono text-xs leading-relaxed whitespace-pre-wrap max-h-[160px] overflow-y-auto flex-1 min-w-0 break-words"
+        :class="tagging && 'basis-full'">
+        <template v-if="diffMode === 'append'">
           <div
             v-if="appendPreviewTranslation"
             :class="layout === 'right' ? 'grid-cols-1' : 'grid-cols-2'"
@@ -319,9 +330,9 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
           >{{ part.value }}</span>
         </template>
       </div>
-      <div class="flex items-center gap-1.5 shrink-0">
+      <div class="flex flex-wrap items-center gap-1.5 ml-auto">
         <Button
-          v-if="applyMode === 'append'"
+          v-if="diffMode === 'append'"
           :variant="appendPreviewTranslation ? 'secondary' : 'outline'"
           size="sm"
           :disabled="appendPreviewTranslating"
@@ -333,7 +344,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
         </Button>
         <Button variant="outline" size="sm" @click="emit('discard-diff')">{{ t('discard') }}</Button>
         <Button variant="default" size="sm" @click="emit('apply-diff')">
-          {{ applyMode === 'append' ? t('append_mode') : t('apply') }}
+          {{ !tagging && diffMode === 'append' ? t('append_mode') : t('apply') }}
         </Button>
       </div>
     </Card>
@@ -341,6 +352,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
     <!-- Expanded AI Command Dock -->
     <Card
       v-if="!collapsed"
+      v-show="!tagging"
       ref="dockCardEl"
       :style="layout !== 'right' && dockHeight ? { height: `${dockHeight}px` } : undefined"
       :class="layout === 'right' ? 'flex-1 min-h-[320px] px-2.5 pb-2.5 pt-10' : (chatMode ? 'p-2.5 min-h-0 shrink-0 overflow-hidden' : 'p-2.5 min-h-min shrink-0')"
@@ -485,7 +497,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
                   dropdownOpen = false;
                 "
               >
-                {{ t('clear_preset_and_restore_default') }}
+                {{ t('clear_preset') }}
               </button>
             </template>
 
@@ -499,7 +511,7 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
               "
             >
               <Settings class="size-3.5" />
-              <span>{{ t('manage_presets_and_system_prompts') }}</span>
+              <span>{{ t('manage_custom_presets') }}</span>
             </button>
           </div>
         </div>
@@ -585,35 +597,28 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
         </Button>
       </div>
 
-      <!-- Row 2.5: Read-only System Prompt -->
-      <div
-        v-if="systemPrompt"
-        class="shrink-0 flex flex-col gap-1"
-      >
-        <div class="flex items-center justify-between gap-2 px-0.5">
+      <label class="shrink-0 flex flex-col gap-1">
           <span class="text-[11px] font-medium text-muted-foreground">{{ t('system_prompt') }}</span>
-          <span class="text-[10px] text-muted-foreground/80 bg-muted px-1.5 py-0.5 rounded-xs select-none">{{ t('read_only') }}</span>
-        </div>
         <textarea
           :value="systemPrompt"
-          readonly
-          aria-readonly="true"
+          :placeholder="t('optional_system_prompt')"
+          @input="emit('update:systemPrompt', ($event.target as HTMLTextAreaElement).value)"
           rows="2"
-          class="w-full min-h-[48px] rounded-md border border-border/70 bg-muted/45 px-2 py-1.5 font-mono text-[11px] leading-relaxed text-muted-foreground outline-none resize-none max-h-[72px] overflow-y-auto cursor-default select-text"
+          class="w-full min-h-[48px] rounded-md border border-input bg-background px-2 py-1.5 font-mono text-xs text-foreground outline-none focus:ring-1 focus:ring-ring resize-none overflow-y-auto"
         />
-      </div>
+      </label>
 
       <!-- Row 3: Editable User Prompt + Send / Cancel Button -->
       <div ref="userPromptEl" class="flex flex-col gap-1 min-h-[104px]" :class="dockHeight || layout === 'right' ? 'flex-1' : ''">
         <div class="flex items-center justify-between gap-2 px-0.5 shrink-0">
           <span class="text-[11px] font-medium text-muted-foreground">{{ t('user_prompt') }}</span>
-          <span class="min-w-0 flex-1 truncate text-[10px] text-muted-foreground/80 font-mono select-none">{{ t('prompt_placeholder_hint') }}</span>
+          <span :title="t('prompt_placeholder_hint')" class="min-w-0 flex-1 truncate text-[10px] text-muted-foreground/80 font-mono select-none">{{ t('prompt_placeholder_hint') }}</span>
           <ModelSelect v-if="modelGroups(providers).length" :providers="providers" :model-value="selection"
-            :empty-label="t('default_model', defaultModel)" :is-dark="isDark" :disabled="llmLoading"
+            :placeholder="t('select_model')" :is-dark="isDark" :disabled="llmLoading"
             :aria-label="t('chat_model')" side="top" class="data-[size=sm]:h-6 max-w-[55%] shadow-none"
             @update:model-value="emit('update:selection', $event)" />
           <Button v-else variant="outline" size="xs" @click="emit('open-llm-settings')">{{ t("models") }}</Button>
-          <EffortSelect v-if="defaultModel || selection" :providers="providers" :model="selection || defaultRef" :is-dark="isDark"
+          <EffortSelect v-if="selection" :providers="providers" :model="selection" :is-dark="isDark"
             :model-value="effort" :disabled="llmLoading" @update:model-value="emit('update:effort', $event)" />
         </div>
         <div

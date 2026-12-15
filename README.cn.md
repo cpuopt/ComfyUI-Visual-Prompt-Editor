@@ -140,6 +140,16 @@
 
 ---
 
+## 反推Tagger
+
+在节点或编辑器中，悬停预览图并点击右上角的标签图标，或右键选择「反推Tagger」。在 Diff 面板中选择「追加」（默认，另起一行）或「替换」（替换整段提示词），点击「应用」确认，也可以丢弃结果。标签跟随插件的下划线和逗号空格设置。
+
+本地推理无需配置 LLM。请在 ComfyUI 的 Python 环境中安装 NumPy 和 ONNX Runtime。已有 `onnxruntime-gpu` 时无需另装 CPU 包。将 `SmilingWolf/wd-eva02-large-tagger-v3` 的 `model.onnx` 和 `selected_tags.csv` 放入 `ComfyUI/models/tagger/wd-eva02-large-tagger-v3/`。可用环境变量 `VPE_TAGGER_DIR` 指定替代 `models/tagger` 的目录。
+
+点击「反推Tagger」后，先设置普通标签阈值（默认 0.35）、角色标签阈值（默认 0.85）和最大标签数（默认 50）。点击「开始反推」后，当前浏览器会记住这三个值。取消不会覆盖上次设置。标签按置信度降序排列。
+
+模型按需加载到 CPU，空闲两分钟后释放。反推在本地完成，后续翻译按插件的翻译设置执行。
+
 ## 节点输入与输出
 
 **节点名称**：`Visual Prompt Editor`（`VisualPromptEditorNode`）

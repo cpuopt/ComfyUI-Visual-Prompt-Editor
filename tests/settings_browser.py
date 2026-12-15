@@ -48,6 +48,34 @@ async def main():
         await page.goto('http://127.0.0.1:5178/tests/settings-harness.html')
         content = page.locator('.cm-content')
         await expect(content).to_be_visible()
+        prompt = 'railroad crossing, railroad tracks, utility pole,'
+        tag = 'railroad tracks'
+        start = prompt.index(tag)
+        end = start + len(tag)
+        await content.focus()
+        await page.keyboard.press('Control+a')
+        await page.keyboard.insert_text(prompt)
+        await expect(content.locator('.cm-line')).to_have_text(prompt)
+        for pos in [*range(start, end + 1), end + 1, len(prompt), start - 1, start]:
+            point = await content.locator('.cm-line').evaluate("""(line, pos) => {
+                const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT)
+                while (walker.nextNode()) {
+                    const node = walker.currentNode
+                    if (pos > node.length) { pos -= node.length; continue }
+                    const range = document.createRange()
+                    range.setStart(node, pos)
+                    range.collapse(true)
+                    const rect = range.getBoundingClientRect()
+                    return [rect.left, rect.top + rect.height / 2]
+                }
+            }""", pos)
+            await page.mouse.click(*point)
+            active = await content.locator('.vpe-cm-active-inline').all_text_contents()
+            assert active == ([tag] if start <= pos <= end else []), (pos, active)
+        await page.keyboard.type('x')
+        await expect(content.locator('.cm-line')).to_have_text(prompt[:start] + 'x' + prompt[start:])
+        await page.reload()
+        await expect(content).to_be_visible()
         # Probe different fractions of a glyph, from outside and while switching tags.
         failed = []
         points = {}
@@ -144,6 +172,28 @@ async def main():
         await expect(model).to_be_visible()
         for tab, label in [('翻译','翻译模式'), ('预设','预设模式'), ('LLM接入','提供商')]:
             await page.get_by_role('tab', name=tab, exact=True).click()
+            if tab == '预设':
+                panel = page.get_by_role('tabpanel')
+                await expect(panel.get_by_text('基础功能系统提示词')).to_have_count(0)
+                add = panel.get_by_role('button', name='新增预设')
+                await add.click()
+                system = panel.get_by_label('系统提示词')
+                long_prompt = 'long line\n' * 80
+                await system.fill(long_prompt)
+                await expect(system).to_have_css('overflow-y', 'hidden')
+                assert await system.evaluate('(el) => el.clientHeight > 1000')
+                await add.click()
+                await expect(system).to_have_count(2)
+                await system.first.fill('second')
+                await panel.get_by_label('用户提示词').first.fill('test {prompt}')
+                await panel.get_by_role('button', name='收起', exact=True).last.click()
+                await expect(system).to_have_value('second')
+                await page.wait_for_timeout(1800)
+                saved = cfg['llm']['custom_presets']
+                assert [p['system_prompt'] for p in saved] == ['second', long_prompt]
+                assert saved[0]['instruction'] == 'test {prompt}'
+                assert 'system_prompts' not in patches[-1]['llm']
+                assert 'user_prompts' not in patches[-1]['llm']
             trigger = page.get_by_role('combobox', name=label)
             await open_select(trigger)
             await page.keyboard.press('Escape')

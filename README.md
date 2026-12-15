@@ -140,6 +140,16 @@ The plugin follows the language selected in ComfyUI's **Settings → Comfy → L
 
 ---
 
+## Image Tagger
+
+Hover over the node or editor preview and click the tag icon in the upper right, or right-click and choose **Image Tagger**. Review the diff, choose **Append** (a new line, the default) or **Replace** (the entire prompt), then apply or discard. Tags follow the editor's underscore and comma spacing preferences.
+
+Local inference requires NumPy and ONNX Runtime in ComfyUI's Python environment. An existing `onnxruntime-gpu` installation also works. Place `model.onnx` and `selected_tags.csv` from `SmilingWolf/wd-eva02-large-tagger-v3` in `ComfyUI/models/tagger/wd-eva02-large-tagger-v3/`. Set `VPE_TAGGER_DIR` to override the `models/tagger` directory.
+
+Open Image Tagger to set the general threshold (default 0.35), character threshold (default 0.85), and maximum tag count (default 50). Select Start tagging to remember these values in this browser. Cancel keeps the previous settings. Tags appear in descending confidence order.
+
+The CPU model loads on demand and unloads after two idle minutes. Tagging runs locally without an LLM. Subsequent translations follow your translation settings.
+
 ## Node Reference
 
 **Node Name**: `Visual Prompt Editor` (`VisualPromptEditorNode`)

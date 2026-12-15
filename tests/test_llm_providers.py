@@ -39,7 +39,7 @@ def test_migration_and_key_isolation(tmp_path):
     assert store.load_secrets()["llm_api_key"] == ""
     assert resolve_model(store.load_config()["llm"], store.load_secrets(), "@second:same") == (
         "https://changed.invalid/v1", "same", "secret-second-12345")
-    assert store.load_config()["llm"]["model"] == "@second:same"
+    assert store.load_config()["llm"]["model"] == ""
     assert store.update({"llm": {"providers": []}})["llm"]["model"] == ""
     assert "secret-" not in store.secrets_path.read_text(encoding="utf-8")
 
@@ -85,13 +85,37 @@ def test_real_provider_requests(tmp_path):
             assert calls[-1][:2] == ("/new/models", "Bearer bbb")
             rows[1]["base_url"] = original
             store.update({"llm": {"providers": rows}})
-            await service.run({"preset_id": "local_rewrite", "full_text": "test"})
+            with pytest.raises(LLMError) as missing:
+                await service.run({"preset_id": "local_rewrite", "full_text": "test"})
+            assert missing.value.code == "LLM_NOT_CONFIGURED"
+            await service.run({"model": "@one:same", "preset_id": "local_rewrite", "full_text": "test"})
             assert calls[-1][:2] == ("/one/chat/completions", "Bearer aaa")
             assert "reasoning_effort" not in calls[-1][2]
+            assert [m["role"] for m in calls[-1][2]["messages"]] == ["user"]
+            await service.run({"model": "@one:same", "preset_id": "local_rewrite", "full_text": "test",
+                               "system_prompt_override": "manual", "instruction": "edit {prompt}"})
+            assert calls[-1][2]["messages"] == [
+                {"role": "system", "content": "manual"},
+                {"role": "user", "content": "edit test"},
+            ]
+            await service.run({"model": "@one:same", "preset_id": "local_rewrite", "full_text": "literal {tag}", "tags": "blue",
+                               "system_prompt_override": "{prompts} {tag}", "instruction": "{tags}/{prompt}"})
+            assert calls[-1][2]["messages"] == [
+                {"role": "system", "content": "literal {tag} blue"},
+                {"role": "user", "content": "blue/literal {tag}"},
+            ]
+            await service.run({"model": "@two:same", "preset_id": "image_reverse_infer", "asset_hash": "stub",
+                               "full_text": "blue, prose", "tags": "blue", "selected_text": "prose",
+                               "system_prompt_override": "{tags}", "instruction": "describe {tag}"})
+            messages = calls[-1][2]["messages"]
+            assert messages[0]["content"] == "blue"
+            assert messages[1]["content"][0]["text"] == "describe blue"
+            assert messages[1]["content"][1]["type"] == "image_url"
             await service.run({"preset_id": "image_reverse_infer", "asset_hash": "stub",
                                "model": "@two:same", "reasoning_effort": "low"})
             assert calls[-1][:2] == ("/two/chat/completions", "Bearer bbb")
             assert calls[-1][2]["model"] == "same" and calls[-1][2]["reasoning_effort"] == "low"
+            assert [part["type"] for part in calls[-1][2]["messages"][0]["content"]] == ["image_url"]
             with pytest.raises(LLMError):
                 await service.run({"preset_id": "local_rewrite", "model": "@two:excluded"})
             with pytest.raises(LLMError):

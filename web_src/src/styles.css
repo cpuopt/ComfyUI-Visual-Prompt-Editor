@@ -358,7 +358,12 @@
 }
 
 .vpe-cm-tag-nowrap {
+  color: var(--vpe-tag-fg, inherit);
   white-space: nowrap;
+}
+
+.vpe-cm-sentence {
+  color: var(--vpe-sentence-fg, inherit);
 }
 
 .vpe-cm-active-inline {

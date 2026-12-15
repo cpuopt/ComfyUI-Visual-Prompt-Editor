@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { readPromptKey } from "@/ai/promptContext";
 import { ArrowUp, Bookmark, Check, Copy, History, Loader2, MessageCircle, Paperclip, Pencil, Plus, RotateCw, Search, Settings, Square, Trash2, X } from "@lucide/vue";
 import { chat } from "@/ai/chat";
 import { VpeApiClient } from "@/api/client";
@@ -37,11 +38,7 @@ const background = computed(() => runningId.value && runningId.value !== current
 const draft = computed({ get: () => drafts[current.value?.id || "new"] ?? current.value?.draft ?? "", set: chat.setDraft });
 const listed = computed(() => sessions.value.filter(s => (s.title || t("chat_new")).toLocaleLowerCase().includes(search.value.toLocaleLowerCase())));
 const providers = computed(() => providersFor(props.llm ?? chat.config.value?.llm));
-const selectedRef = computed(() => {
-  const cfg = props.llm ?? chat.config.value?.llm;
-  const images = current.value?.messages.some(m => m.images.length) || current.value?.draft_images.length;
-  return current.value?.model || (images ? cfg?.vision_model : "") || cfg?.model || "";
-});
+const selectedRef = chat.selectedModel;
 const last = computed(() => current.value?.messages.at(-1));
 const statusLabel = computed(() => last.value?.status === "reasoning" ? t("chat_reasoning") : last.value?.status === "streaming" ? t("chat_streaming") : t("chat_waiting"));
 const canSend = computed(() => !busy.value && !locked.value && !background.value && (draft.value.trim() || current.value?.draft_images.length));
@@ -86,13 +83,19 @@ async function copy(text: string) {
     notice(t("chat_copied"));
   } catch (exc) { chat.captureError(exc); }
 }
-function retry(message: ChatMessage) { confirm(t("chat_confirm_retry"), t("chat_confirm_retry_hint"), () => chat.generate("retry", { message_id: message.id })); }
+const readPrompt = inject(readPromptKey, null);
+function generate(action = "send", values: { message_id?: string; text?: string } = {}) {
+  const template = action === "retry" ? "" : values.text ?? draft.value;
+  const needsContext = /\{(?:prompt|tag)s?\}/.test(template + "\n" + (current.value?.system_prompt ?? ""));
+  return chat.generate(action, { ...(needsContext ? readPrompt?.() : {}), ...values });
+}
+function retry(message: ChatMessage) { confirm(t("chat_confirm_retry"), t("chat_confirm_retry_hint"), () => generate("retry", { message_id: message.id })); }
 function restore(message: ChatMessage) { confirm(t("chat_confirm_restore"), t("chat_confirm_restore_hint"), () => chat.update("restore", { message_id: message.id })); }
 function edit(message: ChatMessage) { editMessage.value = message; editText.value = message.text; editOpen.value = true; }
 function resend() {
   const message = editMessage.value; if (!message) return;
   const text = editText.value; editOpen.value = false;
-  confirm(t("chat_confirm_edit"), t("chat_confirm_edit_hint"), () => chat.generate("edit", { message_id: message.id, text }));
+  confirm(t("chat_confirm_edit"), t("chat_confirm_edit_hint"), () => generate("edit", { message_id: message.id, text }));
 }
 function remove(id: string, revision: number) {
   confirm(t("chat_confirm_delete"), t("chat_confirm_delete_hint"), () => chat.remove(id, revision), false);
@@ -109,7 +112,7 @@ function drop(event: DragEvent) {
 }
 function keydown(event: KeyboardEvent) {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-    event.preventDefault(); if (canSend.value) void perform(() => chat.generate());
+    event.preventDefault(); if (canSend.value) void perform(() => generate());
   }
 }
 async function newChat() { await perform(chat.create); historyOpen.value = false; focusInput(); }
@@ -225,7 +228,7 @@ onBeforeUnmount(() => { release?.(); clearTimeout(toastTimer); });
       </MessageScrollerProvider>
     </div>
 
-    <form ref="inputWrap" class="shrink-0 pt-2" @submit.prevent="canSend && perform(() => chat.generate())">
+    <form ref="inputWrap" class="shrink-0 pt-2" @submit.prevent="canSend && perform(() => generate())">
       <InputGroup class="bg-background rounded-lg h-auto block overflow-hidden">
         <div v-if="current?.draft_images.length" class="flex flex-wrap gap-2 px-3 pt-3">
           <Attachment v-for="attachment in current.draft_images" :key="attachment.id" class="max-w-full">
@@ -238,7 +241,7 @@ onBeforeUnmount(() => { release?.(); clearTimeout(toastTimer); });
         <InputGroupAddon align="block-end" class="p-2 pt-0 gap-1 w-full">
           <Button variant="ghost" size="icon" :disabled="locked || busy" :title="t('chat_upload')" @click="fileInput?.click()"><Paperclip /></Button>
           <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden @change="onFile" />
-          <ModelSelect :model-value="current?.model || ''" :providers="providers" :empty-label="t('chat_auto_model')"
+          <ModelSelect :model-value="selectedRef" :providers="providers" :placeholder="t('select_model')"
             :disabled="locked || busy" :is-dark="isDark" side="top" :aria-label="t('chat_model')" :title="t('chat_models_hint')"
             class="max-w-[min(220px,38%)] border-0 shadow-none"
             @update:model-value="perform(() => chat.update('settings', { model: $event }))" />
@@ -259,7 +262,7 @@ onBeforeUnmount(() => { release?.(); clearTimeout(toastTimer); });
     <ChatDialog v-model:open="settingsOpen" :title="t('chat_settings')" :description="t('chat_models_hint')" :is-dark="isDark">
       <label class="text-xs flex flex-col gap-1 mb-3">{{ t('chat_title') }}<input v-model="settingsTitle" maxlength="160" class="rounded-md border border-input bg-background px-3 py-2 text-sm" /></label>
       <label class="text-xs flex flex-col gap-1 mb-1">{{ t('chat_system') }}<textarea v-model="settingsPrompt" maxlength="20000" class="rounded-md border border-input bg-background px-3 py-2 text-sm min-h-28" /></label>
-      <p class="text-xs text-muted-foreground">{{ t('chat_system_hint') }}</p>
+      <p class="text-xs text-muted-foreground">{{ t('chat_system_hint') }} {{ t('prompt_placeholder_hint') }}</p>
       <label v-if="settingsModel" class="text-xs flex flex-col gap-1 mb-1">{{ t('chat_window_setting', modelLabel(providers, settingsModel) || t('model_unavailable')) }}<input v-model="settingsWindow" type="number" min="1" step="1" class="rounded-md border border-input bg-background px-3 py-2 text-sm" /></label>
       <p class="text-xs text-muted-foreground">{{ t('chat_window_setting_hint') }}</p>
       <label class="flex gap-2 items-start text-xs text-muted-foreground"><input v-model="settingsUsage" type="checkbox" class="accent-primary" />{{ t('chat_usage_setting') }}</label>

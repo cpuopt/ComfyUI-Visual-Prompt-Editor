@@ -24,6 +24,16 @@ def test_strip_inline_mutes_single_and_multiline() -> None:
     assert strip_inline_mutes(multi) == "1girl\nA sunlit rooftop."
 
 
+def test_preserve_line_end_commas_in_node_output() -> None:
+    prompt = "1girl, kanamihsnightingale, ,\n,white pupils, bright pupils, \nheart-shaped pupils, long hair,......"
+    assert concat_prompts(None, ", ", prompt) == (
+        "1girl, kanamihsnightingale,\nwhite pupils, bright pupils,\nheart-shaped pupils, long hair,......"
+    )
+    assert strip_inline_mutes("solo，\r\nblue eyes,\t\r\nlong hair,") == "solo，\nblue eyes,\nlong hair,"
+    assert strip_inline_mutes("solo, /* muted */,\nblue eyes, /* muted */ ") == "solo,\nblue eyes"
+    assert strip_inline_mutes("solo,\\\nblue eyes, \\\nlong hair") == "solo,\\\nblue eyes, \\\nlong hair"
+
+
 def test_strip_inline_mutes_all_muted_returns_empty() -> None:
     assert strip_inline_mutes("/* 1girl, solo */") == ""
     assert strip_inline_mutes("/* a */, /* b */") == ""

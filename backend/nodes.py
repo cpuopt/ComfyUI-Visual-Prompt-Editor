@@ -16,13 +16,16 @@ def strip_inline_mutes(text: str) -> str:
     if not text:
         return ""
 
-    stripped = _BLOCK_COMMENT_RE.sub("", text)
+    # Collapse multiline mutes before splitting. Keep their position until we
+    # know whether a trailing comma belonged to a muted final tag.
+    muted = _BLOCK_COMMENT_RE.sub("/**/", text)
     cleaned_lines: list[str] = []
 
-    for raw_line in stripped.splitlines():
-        line = _MULTI_COMMA_RE.sub(", ", raw_line)
+    for raw_line in muted.splitlines():
+        line = _MULTI_COMMA_RE.sub(", ", raw_line.replace("/**/", ""))
         line = _LEADING_COMMA_RE.sub("", line)
-        line = _TRAILING_COMMA_RE.sub("", line)
+        if raw_line.rstrip().endswith("/**/"):
+            line = _TRAILING_COMMA_RE.sub("", line)
         line = _INLINE_SPACES_RE.sub(" ", line).strip()
         if line:
             cleaned_lines.append(line)

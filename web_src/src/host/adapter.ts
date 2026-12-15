@@ -2,6 +2,7 @@ import { t } from "@/i18n";
 import { createApp, h, reactive, type App } from "vue";
 import { VpeApiClient } from "../api/client";
 import NodeCard from "../components/node/NodeCard.vue";
+import { createNodeSession, type NodeSession } from "../ai/nodeSession";
 import { VisualPromptModalHost } from "../modal/modalHost";
 import {
   DEFAULT_EDITOR_APPEARANCE,
@@ -47,7 +48,7 @@ interface ComfyNodeLike {
   size?: [number, number];
   properties: Record<string, unknown>;
   widgets?: ComfyWidgetLike[];
-  graph?: { change?: () => void };
+  graph?: { id?: string; change?: () => void };
   setSize?: (size: [number, number]) => void;
   addWidget?: (
     type: string,
@@ -403,7 +404,8 @@ export class ComfyHostAdapter {
       await renderPreview(false);
     };
 
-    const openEditorModal = () => {
+    let aiSession: NodeSession | undefined;
+    const openEditorModal = (tagOnOpen = false) => {
       if (activeModal || cardState.editorOpen) return;
       cardState.editorOpen = true;
 
@@ -413,9 +415,12 @@ export class ComfyHostAdapter {
       const initialConfig = this.config ?? defaultPublicConfig();
 
       const modal = new VisualPromptModalHost({
+        aiSession: aiSession ??= createNodeSession(this.api, getNodeIdString(node)
+          ? JSON.stringify([node.graph?.id ?? "", getNodeIdString(node)]) : ""),
         api: this.api,
         initialText,
         previewCollection: collection,
+        tagOnOpen,
         initialBounds: readStoredNodeBounds(node),
         initialTranslationMode: readStoredNodeTranslationMode(node),
         dictKeys: this.dictKeys,
@@ -742,6 +747,7 @@ export class ComfyHostAdapter {
           onSetCoverPreview: (idx: number) => void onSetCoverPreview(idx),
           onRequestHeight,
           onOpenEditor: () => void openEditorModal(),
+          onRunTagger: () => void openEditorModal(true),
         });
       },
     });

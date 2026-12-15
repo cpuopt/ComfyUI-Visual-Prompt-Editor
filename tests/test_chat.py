@@ -153,7 +153,12 @@ def test_real_http_stream_multiturn_edit_retry_checkpoint_and_cancel(tmp_path):
                     assert events[-1]["type"] == "done"
                     item = events[-1]["conversation"]
                     return events
-                events = await generate(text="看这张图")
+                item = await request("PATCH", path, json={"revision": item["revision"], "action": "settings", "model": "vision-model",
+                                                         "system_prompt": "分析 {tags} {prompt}"})
+                events = await generate(text="看这张图 {tag} {prompts}", tags="blue", full_text="first")
+                assert requests[-1]["messages"][0]["content"] == "分析 blue first"
+                assert item["system_prompt"] == "分析 {tags} {prompt}"
+                assert item["messages"][0]["text"] == "看这张图 blue first"
                 assert item["messages"][-1]["text"] == "你好，世界"
                 assert item["messages"][-1]["reasoning"] == "可公开的推理摘要"
                 assert item["messages"][-1]["usage"]["input"] == 100
@@ -162,7 +167,9 @@ def test_real_http_stream_multiturn_edit_retry_checkpoint_and_cancel(tmp_path):
                 assert any(e["type"] == "usage" for e in events)
                 reply_id = item["messages"][-1]["id"]
                 item = await request("PATCH", path, json={"revision": item["revision"], "action": "checkpoint", "message_id": reply_id})
-                await generate(text="继续讨论")
+                await generate(text="继续讨论", tags="red", full_text="second")
+                assert requests[-1]["messages"][0]["content"] == "分析 red second"
+                assert requests[-1]["messages"][1]["content"][0]["text"] == "看这张图 blue first"
                 assert len(requests[-1]["messages"]) == 4  # system + first image user + assistant + new user
                 assert requests[-1]["messages"][2]["content"] == "你好，世界"
                 item = await request("PATCH", path, json={"revision": item["revision"], "action": "restore", "message_id": reply_id})

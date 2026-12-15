@@ -5,7 +5,7 @@ import { LLMPresetId, TextRange } from "../types";
 export type AIApplyMode = "replace" | "append";
 
 export interface DiffPreviewSession {
-  presetId: LLMPresetId;
+  presetId: LLMPresetId | "tagger";
   applyMode: AIApplyMode;
   originalText: string;
   proposedText: string;
@@ -41,6 +41,7 @@ export class AICopilotController {
     applyMode?: AIApplyMode;
     selectedText: string;
     fullText: string;
+    tags?: string;
     targetRange: TextRange | null;
     instruction?: string;
     systemPromptOverride?: string;
@@ -58,6 +59,7 @@ export class AICopilotController {
           reasoning_effort: params.effort || undefined,
           selected_text: params.selectedText,
           full_text: params.fullText,
+          tags: params.tags,
           instruction: params.instruction,
           system_prompt_override: params.systemPromptOverride || undefined,
           asset_hash: this.tempImageBase64 ? null : params.nodeAssetHash ?? null,

@@ -89,6 +89,8 @@ export type ActiveInlineHeightMode = "fit_text" | "line_height";
 export interface EditorColorPalette {
   editor_bg: string;
   text_color: string;
+  tag_text_color: string;
+  sentence_text_color: string;
   translation_text: string;
   gutter_text: string;
   active_gutter_text: string;
@@ -107,6 +109,8 @@ export interface EditorThemeColors {
 export const EMPTY_EDITOR_COLOR_PALETTE: EditorColorPalette = {
   editor_bg: "",
   text_color: "",
+  tag_text_color: "",
+  sentence_text_color: "",
   translation_text: "",
   gutter_text: "",
   active_gutter_text: "",
@@ -121,6 +125,8 @@ export const EMPTY_EDITOR_COLOR_PALETTE: EditorColorPalette = {
 export const DEFAULT_LIGHT_COLOR_PREVIEW: EditorColorPalette = {
   editor_bg: "#ffffff",
   text_color: "#0a0a0a",
+  tag_text_color: "#0a0a0a",
+  sentence_text_color: "#0a0a0a",
   translation_text: "#8b8f99",
   gutter_text: "#737373",
   active_gutter_text: "#237893",
@@ -134,6 +140,8 @@ export const DEFAULT_LIGHT_COLOR_PREVIEW: EditorColorPalette = {
 export const DEFAULT_DARK_COLOR_PREVIEW: EditorColorPalette = {
   editor_bg: "#0a0a0a",
   text_color: "#fafafa",
+  tag_text_color: "#fafafa",
+  sentence_text_color: "#fafafa",
   translation_text: "#6e7482",
   gutter_text: "#a1a1aa",
   active_gutter_text: "#c6c6c6",
@@ -246,6 +254,7 @@ export interface PublicConfig {
     target_lang: string;
     third_party_url: string;
     third_party_model: string;
+    llm_model?: string;
   };
   llm: {
     providers?: LlmProvider[];
@@ -256,10 +265,6 @@ export interface PublicConfig {
     stream?: boolean;
     chat_context_windows?: Record<string, number>;
     chat_include_usage?: boolean;
-    system_prompts?: Record<LLMPresetId, string>;
-    default_system_prompts?: Record<LLMPresetId, string>;
-    user_prompts?: Record<LLMPresetId, string>;
-    default_user_prompts?: Record<LLMPresetId, string>;
     custom_presets?: CustomLLMPreset[];
   };
   secrets_status?: {

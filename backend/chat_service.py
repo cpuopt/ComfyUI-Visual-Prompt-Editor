@@ -7,7 +7,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from .chat_store import ChatError, ChatStore, checked_text
+from .chat_store import MAX_TEXT, ChatError, ChatStore, checked_text
+from .prompt_template import PLACEHOLDER, render_prompt
 from .llm_providers import supports_effort
 from .providers import LLMError, connection_for
 from .providers.base import Provider
@@ -100,24 +101,36 @@ class ChatService:
 
     def _model(self, item):
         cfg = self.config.load_config().get("llm", {})
-        selected = item["model"]
-        has_images = any(m["images"] for m in item["messages"] if m["role"] == "user")
-        model = selected or str((cfg.get("vision_model") if has_images else "") or "").strip() or str(cfg.get("model", "")).strip()
+        model = item["model"]
         try:
             provider, upstream = connection_for(cfg, self.config.load_secrets(), model)
         except LLMError as exc:
-            code = "CHAT_MODEL_INVALID" if selected else exc.code
+            code = "CHAT_MODEL_INVALID" if model else exc.code
             raise ChatError(code, exc.message, exc.status, exc.retryable) from exc
         return model, cfg, upstream, provider
 
     def begin(self, conversation_id, payload):
         self._idle(conversation_id)
         action = payload.get("action", "send")
+        full_text = checked_text(payload.get("full_text", ""))
+        tags = checked_text(payload.get("tags", ""))
+        def expand(template):
+            try:
+                return checked_text(render_prompt(template, full_text, tags, MAX_TEXT))
+            except ValueError as exc:
+                raise ChatError("CHAT_TEXT_INVALID", str(exc)) from exc
+
         connection = None
+        system = ""
         def prepare(item):
-            nonlocal connection
+            nonlocal connection, system
+            system = expand(item["system_prompt"])
+            if not item["model"]:
+                item["model"] = next((m["model_ref"] for m in reversed(item["messages"])
+                                      if m.get("model_ref")), "")
+            # Store what was actually sent. Retry and history replay keep this snapshot.
             if action == "send":
-                text = checked_text(payload.get("text", "")).strip()
+                text = expand(checked_text(payload.get("text", "")).strip())
                 if not text and not item["draft_images"]:
                     raise ChatError("CHAT_EMPTY", "Enter a message or attach an image.")
                 item["messages"].append({"id": uuid.uuid4().hex, "role": "user", "text": text,
@@ -129,7 +142,7 @@ class ChatService:
                 if action == "edit":
                     if message["role"] != "user":
                         raise ChatError("CHAT_EDIT_INVALID", "Only user messages can be edited.")
-                    text = checked_text(payload.get("text", "")).strip()
+                    text = expand(checked_text(payload.get("text", "")).strip())
                     if not text and not message["images"]:
                         raise ChatError("CHAT_EMPTY", "Message cannot be empty.")
                     message["text"] = text
@@ -163,6 +176,7 @@ class ChatService:
             prior = item["messages"][-3] if len(item["messages"]) >= 3 else {}
             previous = continuation[1]
             if (action == "send" and provider.supports_resume and type(previous) is type(provider)
+                    and not PLACEHOLDER.search(item["system_prompt"])
                     and prior.get("id") == continuation[0] and prior.get("model_ref") == model_ref):
                 connection = (*connection[:3], previous)
             else:
@@ -170,7 +184,7 @@ class ChatService:
         run = ChatRun()
         run.queue.put_nowait({"type": "conversation", "conversation": item})
         self.runs[conversation_id] = run
-        run.task = asyncio.create_task(self._generate(item, run, connection))
+        run.task = asyncio.create_task(self._generate(item, run, connection, system))
         return run
 
     async def stop(self, conversation_id):
@@ -191,7 +205,7 @@ class ChatService:
                 run.queue.put_nowait(None)
         return self.store.get(conversation_id)
 
-    async def _generate(self, item, run, connection):
+    async def _generate(self, item, run, connection, system):
         conversation_id = item["id"]
         reply = item["messages"][-1]
         started = time.monotonic()
@@ -201,7 +215,7 @@ class ChatService:
             await run.queue.put({"type": kind, **values})
         try:
             _, cfg, model, provider = connection
-            messages: list[dict[str, Any]] = [{"role": "system", "content": item["system_prompt"] or "You are a helpful assistant."}]
+            messages: list[dict[str, Any]] = [{"role": "system", "content": system or "You are a helpful assistant."}]
             for m in item["messages"][:-1]:
                 if m["role"] == "assistant" and m["status"] == "error":
                     continue

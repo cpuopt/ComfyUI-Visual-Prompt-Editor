@@ -3,7 +3,7 @@ import { t } from "@/i18n";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { PanelRightClose, RotateCcw } from "@lucide/vue";
 import ProviderSettings from "./ProviderSettings.vue";
-import { modelGroups, providersFor } from "@/ai/providers";
+import { providersFor } from "@/ai/providers";
 import type { LlmProvider } from "@/types";
 import type { VpeApiClient } from "@/api/client";
 import {
@@ -63,6 +63,8 @@ type ColorFieldKey = keyof EditorColorPalette;
 const COLOR_FIELDS = computed<Array<{ key: ColorFieldKey; label: string }>>(() => [
   { key: "editor_bg", label: t('editor_background') },
   { key: "text_color", label: t('source_text') },
+  { key: "tag_text_color", label: t('tag_source_text') },
+  { key: "sentence_text_color", label: t('sentence_source_text') },
   { key: "translation_text", label: t('translation_text') },
   { key: "gutter_text", label: t('line_number_text') },
   { key: "active_gutter_text", label: t('active_line_number') },
@@ -270,41 +272,43 @@ const transApiKey = ref("");
 
 const providers = ref<LlmProvider[]>([]);
 const providerKeys = ref<Record<string, string>>({});
-const choices = computed(() => modelGroups(providers.value).flatMap(g => g.items.map(i => i.value)));
-const llmModel = ref("");
-const llmVisionModel = ref("");
+const translationModel = ref("");
 const llmStream = ref(true);
 const llmTimeoutSeconds = ref(180);
 
-const activeSysMode = ref<LLMPresetId>("local_rewrite");
-const defaultSysPrompts = ref<Record<LLMPresetId, string>>({
-  local_rewrite: "",
-  image_reverse_infer: "",
-});
-const draftSysPrompts = ref<Record<LLMPresetId, string>>({
-  local_rewrite: "",
-  image_reverse_infer: "",
-});
-const defaultUserPrompts = ref<Record<LLMPresetId, string>>({
-  local_rewrite: "",
-  image_reverse_infer: "",
-});
-const draftUserPrompts = ref<Record<LLMPresetId, string>>({
-  local_rewrite: "",
-  image_reverse_infer: "",
-});
-
 const draftCustomPresets = ref<CustomLLMPreset[]>([]);
-const editingPresetId = ref<string | null>(null);
-const presetName = ref("");
-const presetMode = ref<LLMPresetId>("local_rewrite");
-const presetSysPrompt = ref("");
-const presetInstruction = ref("");
+const expandedPresets = ref(new Set<string>());
+
+function togglePreset(id: string) {
+  const expanded = expandedPresets.value;
+  if (expanded.has(id)) expanded.delete(id);
+  else expanded.add(id);
+}
+
+function addPreset() {
+  const id = `preset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const names = new Set(draftCustomPresets.value.map(p => p.name));
+  let index = 1;
+  while (names.has(t("new_preset", String(index)))) index++;
+  draftCustomPresets.value.unshift({
+    id, name: t("new_preset", String(index)), preset_id: "local_rewrite",
+    system_prompt: "", instruction: "",
+  });
+  expandedPresets.value.add(id);
+}
+
+function onDeletePreset(preset: CustomLLMPreset) {
+  expandedPresets.value.delete(preset.id);
+  draftCustomPresets.value = draftCustomPresets.value.filter(p => p.id !== preset.id);
+  void flushAutoSave();
+}
 
 function normalizePalette(raw?: Partial<EditorColorPalette>): EditorColorPalette {
   return {
     editor_bg: raw?.editor_bg ?? "",
     text_color: raw?.text_color ?? "",
+    tag_text_color: raw?.tag_text_color ?? "",
+    sentence_text_color: raw?.sentence_text_color ?? "",
     translation_text: raw?.translation_text ?? "",
     gutter_text: raw?.gutter_text ?? "",
     active_gutter_text: raw?.active_gutter_text ?? "",
@@ -386,34 +390,13 @@ function syncFromConfig(cfg: PublicConfig) {
 
   providers.value = providersFor(cfg.llm).map(p => ({ ...p, models: [...p.models] }));
   providerKeys.value = {};
-  llmModel.value = cfg.llm.model;
-  llmVisionModel.value = cfg.llm.vision_model;
+  translationModel.value = cfg.translation.llm_model || "";
   llmStream.value = cfg.llm.stream ?? true;
   llmTimeoutSeconds.value =
     Number.isFinite(Number(cfg.llm.timeout_seconds)) && Number(cfg.llm.timeout_seconds) >= 5
       ? Math.round(Number(cfg.llm.timeout_seconds))
       : 180;
 
-  defaultSysPrompts.value = {
-    local_rewrite: cfg.llm.default_system_prompts?.local_rewrite || "",
-    image_reverse_infer: cfg.llm.default_system_prompts?.image_reverse_infer || "",
-  };
-  draftSysPrompts.value = {
-    local_rewrite:
-      cfg.llm.system_prompts?.local_rewrite || defaultSysPrompts.value.local_rewrite,
-    image_reverse_infer:
-      cfg.llm.system_prompts?.image_reverse_infer || defaultSysPrompts.value.image_reverse_infer,
-  };
-  defaultUserPrompts.value = {
-    local_rewrite: cfg.llm.default_user_prompts?.local_rewrite || "",
-    image_reverse_infer: cfg.llm.default_user_prompts?.image_reverse_infer || "",
-  };
-  draftUserPrompts.value = {
-    local_rewrite:
-      cfg.llm.user_prompts?.local_rewrite ?? defaultUserPrompts.value.local_rewrite,
-    image_reverse_infer:
-      cfg.llm.user_prompts?.image_reverse_infer ?? defaultUserPrompts.value.image_reverse_infer,
-  };
   draftCustomPresets.value = (cfg.llm.custom_presets ?? []).map((p) => ({
     ...p,
     preset_id: normalizeMode(p.preset_id),
@@ -473,73 +456,6 @@ async function onSyncDict() {
 }
 
 
-function onResetSysPrompt() {
-  draftSysPrompts.value[activeSysMode.value] = defaultSysPrompts.value[activeSysMode.value] || "";
-  draftUserPrompts.value[activeSysMode.value] = defaultUserPrompts.value[activeSysMode.value] || "";
-  emit("status", t('restored_default_system_prompt_for_save_settings', MODE_LABELS.value[activeSysMode.value]));
-}
-
-function resetPresetForm() {
-  editingPresetId.value = null;
-  presetName.value = "";
-  presetMode.value = "local_rewrite";
-  presetSysPrompt.value = "";
-  presetInstruction.value = "";
-}
-
-function onEditPreset(p: CustomLLMPreset) {
-  editingPresetId.value = p.id;
-  presetName.value = p.name;
-  presetMode.value = p.preset_id;
-  presetSysPrompt.value = p.system_prompt;
-  presetInstruction.value = p.instruction;
-}
-
-async function persistCustomPresets(statusMsg: string) {
-  await flushAutoSave();
-  if (!pendingSave && !saving) emit("status", statusMsg);
-}
-
-function onDeletePreset(p: CustomLLMPreset) {
-  draftCustomPresets.value = draftCustomPresets.value.filter((item) => item.id !== p.id);
-  if (editingPresetId.value === p.id) {
-    resetPresetForm();
-  }
-  void persistCustomPresets(t('deleted_preset', p.name));
-}
-
-function onSaveCustomPreset() {
-  const name = presetName.value.trim();
-  if (!name) {
-    emit("status", t('enter_a_preset_name'));
-    return;
-  }
-  const mode = presetMode.value;
-  const sysPrompt = presetSysPrompt.value.trim();
-  const instr = presetInstruction.value.trim();
-
-  if (editingPresetId.value) {
-    draftCustomPresets.value = draftCustomPresets.value.map((item) =>
-      item.id === editingPresetId.value
-        ? { ...item, name, preset_id: mode, system_prompt: sysPrompt, instruction: instr }
-        : item
-    );
-    resetPresetForm();
-    void persistCustomPresets(t('updated_preset', name));
-  } else {
-    const newPreset: CustomLLMPreset = {
-      id: `preset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      name,
-      preset_id: mode,
-      system_prompt: sysPrompt,
-      instruction: instr,
-    };
-    draftCustomPresets.value = [...draftCustomPresets.value, newPreset];
-    resetPresetForm();
-    void persistCustomPresets(t('added_preset', name));
-  }
-}
-
 function buildSettingsPatch(): Record<string, unknown> {
     const patch: Record<string, unknown> = {
       dict_url: dictUrl.value.trim(),
@@ -559,6 +475,7 @@ function buildSettingsPatch(): Record<string, unknown> {
       },
       translation: {
         provider: transProvider.value,
+        llm_model: translationModel.value,
         auto_translate_on_exit: autoTranslateOnExit.value,
         third_party_url: thirdPartyUrl.value.trim(),
       },
@@ -567,13 +484,11 @@ function buildSettingsPatch(): Record<string, unknown> {
           id, type: type ?? "openai", name: name.trim(), base_url: base_url.trim(), models: [...models],
           efforts: Object.fromEntries(models.filter(m => Array.isArray(efforts?.[m])).map(m => [m, efforts![m]])),
         })),
-        model: llmModel.value.trim(),
-        vision_model: llmVisionModel.value.trim(),
         stream: llmStream.value,
         timeout_seconds: Math.max(5, Math.round(Number(llmTimeoutSeconds.value) || 180)),
-        system_prompts: { ...draftSysPrompts.value },
-        user_prompts: { ...draftUserPrompts.value },
-        custom_presets: draftCustomPresets.value.map((preset) => ({ ...preset })),
+        custom_presets: draftCustomPresets.value.map(p => ({
+          ...p, name: p.name.trim() || t("unnamed_preset"),
+        })),
       },
     };
     const secretsPatch: Record<string, unknown> = {};
@@ -589,12 +504,6 @@ function buildSettingsPatch(): Record<string, unknown> {
     }
     return patch;
 }
-
-watch(choices, (values) => {
-  if (syncingFromConfig) return;
-  if (!values.includes(llmModel.value)) llmModel.value = values[0] || "";
-  if (!values.includes(llmVisionModel.value)) llmVisionModel.value = "";
-}, { flush: "sync" });
 
 async function flushAutoSave(): Promise<boolean> {
   clearTimeout(saveTimer);
@@ -739,14 +648,14 @@ function onDrawerResizeReset() {
       </Button>
     </div>
 
-    <!-- 5-Tab shadcn Tabs -->
     <Tabs
       :model-value="activeTab"
       class="flex-1 min-h-0 flex flex-col gap-3"
       @update:model-value="emit('update:activeTab', String($event))"
     >
-      <TabsList class="grid grid-cols-5 w-full shrink-0">
+      <TabsList class="flex w-full shrink-0 overflow-x-auto justify-start">
         <TabsTrigger value="general">{{ t('general') }}</TabsTrigger>
+        <TabsTrigger value="dictionary">{{ t('dictionary') }}</TabsTrigger>
         <TabsTrigger value="appearance">{{ t('appearance') }}</TabsTrigger>
         <TabsTrigger value="translation">{{ t('translation') }}</TabsTrigger>
         <TabsTrigger value="llm">{{ t('models') }}</TabsTrigger>
@@ -754,8 +663,7 @@ function onDrawerResizeReset() {
       </TabsList>
 
       <div class="flex-1 min-h-0 overflow-y-auto pr-0.5">
-        <!-- Tab 1: General & Dict -->
-        <TabsContent value="general" class="flex flex-col gap-3">
+        <TabsContent value="dictionary" class="flex flex-col gap-3">
           <div class="flex flex-col gap-1.5">
             <div class="flex items-center justify-between gap-2">
               <label class="text-xs font-medium text-muted-foreground">
@@ -777,6 +685,9 @@ function onDrawerResizeReset() {
             <span>{{ t('replace_underscores_with_spaces_when_inserting_suggestions') }}</span>
           </label>
 
+        </TabsContent>
+
+        <TabsContent value="general" class="flex flex-col gap-3">
           <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
             <input v-model="autoSpaceAfterComma" type="checkbox" class="accent-primary cursor-pointer" />
             <span>{{ t('add_a_space_after_a_lone_comma') }}</span>
@@ -1126,6 +1037,8 @@ function onDrawerResizeReset() {
                 { value: 'llm', label: t('llm_translation_configure_in_models') },
                 { value: 'third_party', label: t('custom_translation_api') },
               ]" />
+            <ModelSelect v-if="transProvider === 'llm'" v-model="translationModel" class="w-full"
+              :providers="providers" :is-dark="isDark" :placeholder="t('select_model')" :aria-label="t('chat_model')" />
           </div>
 
           <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
@@ -1155,14 +1068,6 @@ function onDrawerResizeReset() {
         <!-- Tab 3: LLM Models -->
         <TabsContent value="llm" class="flex flex-col gap-3">
           <ProviderSettings v-model="providers" :api="api" :keys="providerKeys" :is-dark="isDark" :flush-settings="flushAutoSave" />
-          <div class="flex flex-col gap-1.5 text-xs text-muted-foreground">
-            {{ t('text_model_type_or_pick_a_model') }}
-            <ModelSelect v-model="llmModel" class="w-full" :providers="providers" :is-dark="isDark" :disabled="!choices.length"
-              :placeholder="t('no_models')" :aria-label="t('text_model_type_or_pick_a_model')" />
-            {{ t('vision_model_leave_blank_to_use_the') }}
-            <ModelSelect v-model="llmVisionModel" class="w-full" :providers="providers" :is-dark="isDark" :disabled="!choices.length"
-              :empty-label="t('reuse_text')" :aria-label="t('vision_model_leave_blank_to_use_the')" />
-          </div>
 
 
           <div class="flex items-center justify-between gap-2 pt-1">
@@ -1190,127 +1095,47 @@ function onDrawerResizeReset() {
           </div>
         </TabsContent>
 
-        <!-- Tab 4: System Prompts & Custom Presets -->
         <TabsContent value="presets" class="flex flex-col gap-3">
-          <!-- Built-in 4 System Prompts -->
-          <div class="flex flex-col gap-2 pb-3 border-b border-border">
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-medium text-muted-foreground">{{ t('built_in_system_prompts') }}</span>
-              <Button variant="outline" size="xs" @click="onResetSysPrompt">{{ t('restore_default_prompt') }}</Button>
-            </div>
-
-            <div class="grid grid-cols-2 gap-1 rounded-md bg-muted p-0.5">
-              <button
-                v-for="m in MODE_KEYS"
-                :key="m"
-                type="button"
-                :class="[
-                  'h-6 rounded-sm text-[11.5px] transition-all cursor-pointer border-0',
-                  activeSysMode === m
-                    ? 'bg-background text-foreground font-medium shadow-xs'
-                    : 'bg-transparent text-muted-foreground hover:text-foreground',
-                ]"
-                @click="activeSysMode = m"
-              >
-                {{ MODE_LABELS[m] }}
-              </button>
-            </div>
-
-            <div class="flex flex-col gap-1">
-              <span class="text-[11px] font-medium text-muted-foreground">{{ t('system_prompt') }}</span>
-              <Textarea
-                v-model="draftSysPrompts[activeSysMode]"
-                :rows="3"
-                auto-resize
-                class="w-full font-mono text-[11.5px] leading-relaxed"
-                :placeholder="t('enter_a_system_prompt_for_this_action')"
-              />
-            </div>
-
-            <div class="flex flex-col gap-1">
-              <span class="text-[11px] font-medium text-muted-foreground">{{ t('user_prompt') }}</span>
-              <Textarea
-                v-model="draftUserPrompts[activeSysMode]"
-                :rows="2"
-                auto-resize
-                class="w-full font-mono text-[11.5px] leading-relaxed"
-                :placeholder="t('user_prompt_template_placeholder')"
-              />
-            </div>
-          </div>
-
-          <!-- Custom Presets Manager -->
-          <div class="flex flex-col gap-2">
+          <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-medium text-muted-foreground">{{ t('manage_custom_presets') }}</span>
-
-            <div class="flex flex-col gap-1.5 max-h-[140px] overflow-y-auto">
-              <div
-                v-if="draftCustomPresets.length === 0"
-                class="text-xs text-muted-foreground text-center py-2.5 border border-dashed border-border rounded-md"
-              >
-                {{ t('no_custom_presets_create_one_below') }}
-              </div>
-              <div
-                v-for="p in draftCustomPresets"
-                :key="p.id"
-                class="flex items-center gap-1.5 px-2 py-1.5 rounded-md border border-border bg-muted/40 text-xs"
-              >
-                <Badge variant="secondary">{{ MODE_LABELS[p.preset_id] || t('edit') }}</Badge>
-                <span class="flex-1 truncate text-foreground">{{ p.name }}</span>
-                <Button variant="outline" size="xs" @click="onEditPreset(p)">{{ t('edit_details') }}</Button>
-                <Button variant="ghost" size="xs" class="text-destructive hover:text-destructive" @click="onDeletePreset(p)">
-                  {{ t('delete') }}
-                </Button>
-              </div>
+            <Button size="xs" @click="addPreset">{{ t('add_preset') }}</Button>
+          </div>
+          <div v-if="!draftCustomPresets.length" class="text-xs text-muted-foreground text-center py-3 border border-dashed border-border rounded-md">
+            {{ t('no_custom_presets') }}
+          </div>
+          <div v-for="p in draftCustomPresets" :key="p.id"
+            class="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-2 text-xs">
+            <div class="flex items-center gap-1.5">
+              <Badge variant="secondary">{{ MODE_LABELS[p.preset_id] }}</Badge>
+              <span class="flex-1 truncate text-foreground" :title="p.name">{{ p.name.trim() || t('unnamed_preset') }}</span>
+              <Button variant="outline" size="xs" :aria-expanded="expandedPresets.has(p.id)" @click="togglePreset(p.id)">
+                {{ expandedPresets.has(p.id) ? t('collapse_preset') : t('expand_preset') }}
+              </Button>
+              <Button variant="ghost" size="xs" class="text-destructive hover:text-destructive" @click="onDeletePreset(p)">
+                {{ t('delete') }}
+              </Button>
             </div>
-
-            <div class="flex flex-col gap-2 p-2.5 rounded-md border border-border bg-muted/30">
+            <div v-if="expandedPresets.has(p.id)" class="flex flex-col gap-2">
               <div class="flex items-center gap-1.5">
-                <Input
-                  v-model="presetName"
-                  class="flex-1"
-                  :placeholder="t('preset_name_e_g_anime_prompt_refinement')"
-                />
-                <PluginSelect v-model="presetMode" :is-dark="isDark" class="w-[84px] shrink-0"
+                <Input v-model="p.name" class="min-w-0 flex-1" :placeholder="t('preset_name_e_g_anime_prompt_refinement')" />
+                <PluginSelect v-model="p.preset_id" :is-dark="isDark" class="w-[84px] shrink-0"
                   :aria-label="t('preset_mode')" :options="MODE_KEYS.map(value => ({ value, label: MODE_LABELS[value] }))" />
               </div>
-
-              <div class="flex flex-col gap-1">
-                <span class="text-[11px] font-medium text-muted-foreground">{{ t('system_prompt') }}</span>
-                <Textarea
-                  v-model="presetSysPrompt"
-                  :rows="3"
-                  auto-resize
-                  class="w-full font-mono text-[11.5px]"
-                  :placeholder="t('custom_system_prompt_optional_uses_the_corresponding')"
-                />
-              </div>
-
-              <div class="flex flex-col gap-1">
-                <span class="text-[11px] font-medium text-muted-foreground">{{ t('user_prompt') }}</span>
-                <Textarea
-                  v-model="presetInstruction"
-                  :rows="2"
-                  auto-resize
-                  class="w-full font-mono text-[11.5px]"
-                  :placeholder="t('user_prompt_template_placeholder')"
-                />
-              </div>
-
-              <div class="flex items-center justify-end gap-1.5">
-                <Button v-if="editingPresetId" variant="outline" size="xs" @click="resetPresetForm">
-                  {{ t('cancel_editing') }}
-                </Button>
-                <Button variant="default" size="xs" @click="onSaveCustomPreset">
-                  {{ editingPresetId ? t('update_preset') : t('add_preset') }}
-                </Button>
-              </div>
+              <label class="flex flex-col gap-1 text-muted-foreground">
+                {{ t('system_prompt') }}
+                <Textarea v-model="p.system_prompt" :rows="3" auto-resize class="font-mono text-[11.5px]"
+                  :placeholder="t('optional_system_prompt')" />
+              </label>
+              <label class="flex flex-col gap-1 text-muted-foreground">
+                {{ t('user_prompt') }}
+                <Textarea v-model="p.instruction" :rows="2" auto-resize class="font-mono text-[11.5px]"
+                  :placeholder="t('user_prompt_template_placeholder')" />
+              </label>
             </div>
           </div>
         </TabsContent>
       </div>
     </Tabs>
 
-    <!-- Footer Save Button -->
   </section>
 </template>

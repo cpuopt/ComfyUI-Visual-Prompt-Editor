@@ -226,7 +226,8 @@ const blankLineField = StateField.define<DecorationSet>({
 
 const setActiveRangeEffect = StateEffect.define<TextRange | null>();
 const setMuteRangesEffect = StateEffect.define<TextRange[]>();
-const setTagRangesEffect = StateEffect.define<TextRange[]>();
+type SourceRange = TextRange & { sentence: boolean };
+const setSourceRangesEffect = StateEffect.define<SourceRange[]>();
 const setInterleavedTranslationsEffect = StateEffect.define<InterleavedTranslationPlacement[]>();
 
 const activeRangeField = StateField.define<TextRange | null>({
@@ -265,16 +266,17 @@ const muteRangesField = StateField.define<TextRange[]>({
   },
 });
 
-const tagRangesField = StateField.define<TextRange[]>({
+const sourceRangesField = StateField.define<SourceRange[]>({
   create: () => [],
   update(value, tr) {
     for (const effect of tr.effects) {
-      if (effect.is(setTagRangesEffect)) {
+      if (effect.is(setSourceRangesEffect)) {
         return effect.value;
       }
     }
     if (tr.docChanged) {
       return value.map((r) => ({
+        sentence: r.sentence,
         from: tr.changes.mapPos(r.from, 1),
         to: tr.changes.mapPos(r.to, -1),
       }));
@@ -291,7 +293,7 @@ const decorationsField = StateField.define<DecorationSet>({
       if (
         effect.is(setActiveRangeEffect) ||
         effect.is(setMuteRangesEffect) ||
-        effect.is(setTagRangesEffect)
+        effect.is(setSourceRangesEffect)
       ) {
         shouldRebuild = true;
       }
@@ -307,11 +309,11 @@ const decorationsField = StateField.define<DecorationSet>({
     > = [];
     const docLen = tr.state.doc.length;
 
-    const tagRanges = tr.state.field(tagRangesField, false) ?? [];
-    for (const trRange of tagRanges) {
+    const sourceRanges = tr.state.field(sourceRangesField, false) ?? [];
+    for (const trRange of sourceRanges) {
       if (trRange.to > trRange.from && trRange.to <= docLen) {
         marks.push(
-          Decoration.mark({ class: "vpe-cm-tag-nowrap" }).range(trRange.from, trRange.to)
+          Decoration.mark({ class: trRange.sentence ? "vpe-cm-sentence" : "vpe-cm-tag-nowrap" }).range(trRange.from, trRange.to)
         );
       }
     }
@@ -508,6 +510,7 @@ const interleavedTranslationsField = StateField.define<DecorationSet>({
 });
 
 export interface ActiveSelectionInfo {
+  dictionaryTag?: string;
   kindLabel: string;
   range: TextRange;
   rawText: string;
@@ -987,7 +990,7 @@ export class VisualPromptCmEditor {
         drawSelection({ cursorBlinkRate: 900 }),
         activeRangeField,
         muteRangesField,
-        tagRangesField,
+        sourceRangesField,
         blankLineField,
         interleavedTranslationsField,
         decorationsField,
@@ -1144,7 +1147,8 @@ export class VisualPromptCmEditor {
           const enclosingSentence = this.lastCst.spans.find(
             (s) => s.kind === "SENTENCE" && insertFrom > s.from && insertFrom <= s.to
           );
-          if (afterComma && insertFrom < lineEndIdx && !enclosingSentence) {
+          const editingTagStart = this.opts.fsm.getActiveRange()?.from === insertFrom;
+          if (afterComma && insertFrom < lineEndIdx && !enclosingSentence && !editingTagStart) {
             const nextNonSpaceMatch = prevDocStr
               .slice(insertFrom, lineEndIdx)
               .match(/^[ \t]*([^\s,，])/);
@@ -1193,9 +1197,8 @@ export class VisualPromptCmEditor {
             const docStr = this.view.state.doc.toString();
             const lineStart = docStr.lastIndexOf("\n", Math.max(0, headPos - 1)) + 1;
             const beforeCaret = docStr.slice(lineStart, headPos);
-            // If caret was explicitly placed at a mid-line interleaved visual-row split boundary
-            // (`assoc < 0` before a `side < 0` widget, or after a comma), do NOT activate the next
-            // row's span on focus!
+            // A blank row tail may share its offset with the next tag's first letter.
+            // Ordinary text clicks can also have negative affinity at that letter.
             const interleaved = this.view.state.field(interleavedTranslationsField, false);
             let atMidLineInterleavedBreak = false;
             if (selMain.assoc < 0 && interleaved && interleaved !== Decoration.none) {
@@ -1209,7 +1212,7 @@ export class VisualPromptCmEditor {
             }
             if (
               selMain.assoc < 0 &&
-              (atMidLineInterleavedBreak || /[,，][ \t]*$/.test(beforeCaret))
+              (atMidLineInterleavedBreak || (this.replayingMouseClick && /[,，][ \t]*$/.test(beforeCaret)))
             ) {
               this.lastCst = parsePromptCst(docStr, this.dictKeys);
               this.opts.fsm.setActiveRange(null, true);
@@ -1291,9 +1294,6 @@ export class VisualPromptCmEditor {
               this.lastCommaPos = -1;
             }
             const selMain = update.state.selection.main;
-            const docStr = update.state.doc.toString();
-            const lineStart = docStr.lastIndexOf("\n", Math.max(0, pos - 1)) + 1;
-            const beforeCaret = docStr.slice(lineStart, pos);
             const interleaved = update.state.field(interleavedTranslationsField, false);
             let atMidLineInterleavedBreak = false;
             if (selMain.empty && selMain.assoc < 0 && interleaved && interleaved !== Decoration.none) {
@@ -1308,7 +1308,7 @@ export class VisualPromptCmEditor {
             const isVisualRowEndBeforeNextSpan =
               selMain.empty &&
               selMain.assoc < 0 &&
-              (atMidLineInterleavedBreak || /[,，][ \t]*$/.test(beforeCaret));
+              atMidLineInterleavedBreak;
             const span = isVisualRowEndBeforeNextSpan ? null : findActiveSpanAtPos(this.lastCst, pos);
             const range = span ? { from: span.from, to: span.to } : null;
             opts.fsm.onCursorMove(pos, range);
@@ -1435,7 +1435,7 @@ export class VisualPromptCmEditor {
       //    first tag/sentence), and insert a real '\n' before a same-line SENTENCE or interleaved split.
       // 2) Intercept triple-click to select only the active range.
       if (target.closest(".cm-line")) {
-        if (event.detail === 1) {
+        if (event.detail === 1 && this.replayingMouseClick) {
           const lineEl = target.closest(".cm-line") as HTMLElement;
           const doc = this.view.state.doc;
           let clickedLine = null as ReturnType<typeof doc.lineAt> | null;
@@ -2707,21 +2707,22 @@ export class VisualPromptCmEditor {
     const muteRanges = this.lastCst.spans
       .filter((s) => s.kind === "MUTE_BLOCK")
       .map((s) => ({ from: s.from, to: s.to }));
-    const tagRanges = this.lastCst.spans
-      .filter((s) => s.kind === "DICT_TAG" || s.kind === "UNKNOWN_TAG")
+    const sourceRanges = this.lastCst.spans
+      .filter((s) => s.kind === "DICT_TAG" || s.kind === "UNKNOWN_TAG" || s.kind === "SENTENCE")
       .map((s) => {
+        if (s.kind === "SENTENCE") return { from: s.from, to: s.to, sentence: true };
         let to = s.to;
         // Include immediately following comma so a lone comma never wraps onto the next line
         if (to < docLen && /[,，]/.test(doc.sliceString(to, to + 1))) {
           to += 1;
         }
-        return { from: s.from, to };
+        return { from: s.from, to, sentence: false };
       });
     this.view.dispatch({
       effects: [
         setActiveRangeEffect.of(activeRange),
         setMuteRangesEffect.of(muteRanges),
-        setTagRangesEffect.of(tagRanges),
+        setSourceRangesEffect.of(sourceRanges),
       ],
     });
 
@@ -2743,6 +2744,7 @@ export class VisualPromptCmEditor {
     const rawText = this.view.state.doc.sliceString(activeRange.from, activeRange.to);
     const { weight } = unwrapWeightShell(rawText);
     this.opts.onActiveSelectionChange?.({
+      dictionaryTag: matchedSpan?.kind === "DICT_TAG" ? matchedSpan.cleanText : undefined,
       kindLabel,
       range: activeRange,
       rawText,

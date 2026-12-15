@@ -17,6 +17,18 @@ async function parseJsonOrThrow<T>(resp: Response): Promise<T> {
   return json.data as T;
 }
 
+export interface TagDescription {
+  raw_tag: string;
+  description: string;
+  description_zh: string | null;
+}
+
+export interface TaggerOptions {
+  general_threshold: number;
+  character_threshold: number;
+  max_tags: number;
+}
+
 export class VpeApiClient {
   async getConfig(signal?: AbortSignal): Promise<PublicConfig> {
     const resp = await fetch(`${API_PREFIX}/config`, { signal });
@@ -45,6 +57,20 @@ export class VpeApiClient {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(url ? { url } : {}),
       signal,
+    });
+    return parseJsonOrThrow(resp);
+  }
+
+  async getTagDescription(tag: string, signal?: AbortSignal): Promise<TagDescription | null> {
+    const qs = new URLSearchParams({ tag });
+    return parseJsonOrThrow(await fetch(`${API_PREFIX}/dict/description?${qs}`, { signal }));
+  }
+
+  async fetchTagDescription(tag: string): Promise<TagDescription> {
+    const resp = await fetch(`${API_PREFIX}/dict/description`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tag }),
     });
     return parseJsonOrThrow(resp);
   }
@@ -88,6 +114,16 @@ export class VpeApiClient {
     return parseJsonOrThrow(resp);
   }
 
+  async runTagger(assetHash: string, signal: AbortSignal, options: TaggerOptions, model?: string) {
+    const resp = await fetch(`${API_PREFIX}/tagger/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ asset_hash: assetHash, model, ...options }),
+      signal,
+    });
+    return parseJsonOrThrow<{ model: string; tags: string[] }>(resp);
+  }
+
   async runLlm(
     payload: {
       preset_id: LLMPresetId;
@@ -95,6 +131,7 @@ export class VpeApiClient {
       reasoning_effort?: string;
       selected_text: string;
       full_text: string;
+      tags?: string;
       instruction?: string;
       system_prompt_override?: string;
       asset_hash?: string | null;

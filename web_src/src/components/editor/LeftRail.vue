@@ -4,6 +4,7 @@ import { computed, nextTick, ref, watch } from "vue";
 import {
   X,
   ZoomIn,
+  Tags,
   Upload,
   Plus,
   Trash2,
@@ -11,6 +12,8 @@ import {
   ChevronRight,
 } from "@lucide/vue";
 import type { ActiveSelectionInfo } from "@/editor/cmEditor";
+import type { TagDescription, VpeApiClient } from "@/api/client";
+import { normalizeTagKey } from "@/parser/cst";
 import { MAX_PREVIEW_IMAGES, type VpePreviewCollection } from "@/types";
 import { resolvePreviewFullSrc, resolvePreviewThumbSrc } from "@/utils/previewHelper";
 import Button from "@/components/ui/button/Button.vue";
@@ -18,12 +21,21 @@ import Badge from "@/components/ui/badge/Badge.vue";
 import Card from "@/components/ui/card/Card.vue";
 import ImageLightbox from "@/components/common/ImageLightbox.vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import ContextMenu from "@/components/ui/context-menu/ContextMenu.vue";
+import ContextMenuTrigger from "@/components/ui/context-menu/ContextMenuTrigger.vue";
+import ContextMenuContent from "@/components/ui/context-menu/ContextMenuContent.vue";
+import ContextMenuItem from "@/components/ui/context-menu/ContextMenuItem.vue";
+import { useModalOwner } from "@/modal/focus";
+
+const owner = useModalOwner();
 
 const props = defineProps<{
+  api: VpeApiClient;
   previewCollection: VpePreviewCollection;
   activeSelection: ActiveSelectionInfo | null;
   statusMessage: string;
   llmLoading?: boolean;
+  hasDiff?: boolean;
   isDark?: boolean;
 }>();
 
@@ -32,6 +44,7 @@ const emit = defineEmits<{
   (e: "composition-start"): void;
   (e: "composition-end", value: string): void;
   (e: "cancel-llm"): void;
+  (e: "run-tagger"): void;
   (e: "select-preview", index: number): void;
   (e: "append-preview-file", file: Blob): void;
   (e: "replace-preview-file", file: Blob): void;
@@ -67,6 +80,42 @@ const hasMultiple = computed(() => items.value.length > 1);
 const canAppendMore = computed(() => items.value.length < MAX_PREVIEW_IMAGES);
 
 const isSentence = computed(() => props.activeSelection?.kindLabel === t('natural_language_sentence'));
+
+const wikiTag = computed(() => normalizeTagKey(props.activeSelection?.dictionaryTag ?? ""));
+const wikiResult = ref<TagDescription | null>(null);
+const wikiBusy = ref(false);
+const wikiError = ref("");
+const pending = new Map<string, Promise<TagDescription>>();
+
+async function loadDescription(tag: string, refresh: boolean, signal?: AbortSignal) {
+  wikiBusy.value = true;
+  wikiError.value = "";
+  try {
+    let request = pending.get(tag);
+    if (refresh && !request) {
+      // Let an explicit save finish even if the user moves the cursor.
+      request = props.api.fetchTagDescription(tag).finally(() => pending.delete(tag));
+      pending.set(tag, request);
+    }
+    const result = await (request ?? props.api.getTagDescription(tag, signal));
+    if (wikiTag.value === tag && !signal?.aborted) wikiResult.value = result;
+  } catch (error) {
+    if (wikiTag.value === tag && !signal?.aborted) {
+      wikiError.value = t("wiki_failed", error instanceof Error ? error.message : String(error));
+    }
+  } finally {
+    if (wikiTag.value === tag && !signal?.aborted) wikiBusy.value = false;
+  }
+}
+
+watch(wikiTag, (tag, _, onCleanup) => {
+  wikiResult.value = null;
+  wikiError.value = "";
+  if (!tag) return;
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  void loadDescription(tag, false, controller.signal);
+}, { immediate: true });
 
 function autoSizeToken() {
   const el = tokenEl.value;
@@ -201,6 +250,8 @@ function onThumbDragEnd() {
     <div class="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3 pr-0.5">
     <!-- Node Reference Preview Card (Multi-Image) -->
     <Card class="overflow-hidden shrink-0">
+      <ContextMenu>
+      <ContextMenuTrigger as-child :disabled="!previewSrc">
       <div
         ref="previewBoxEl"
         tabindex="0"
@@ -255,6 +306,10 @@ function onThumbDragEnd() {
           <div
             class="absolute top-1.5 right-1.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
           >
+            <Button variant="secondary" size="icon-sm" class="bg-background/85 border border-border shadow-xs"
+              :title="t('tagger')" :aria-label="t('tagger')" :disabled="llmLoading || hasDiff" @click.stop="emit('run-tagger')">
+              <Tags />
+            </Button>
             <Button
               variant="secondary"
               size="icon-sm"
@@ -323,6 +378,14 @@ function onThumbDragEnd() {
           @change="onFileChange"
         />
       </div>
+
+      </ContextMenuTrigger>
+      <ContextMenuContent :dark="isDark" :data-vpe-owner="owner" data-vpe-overlay class="min-w-[150px]">
+        <ContextMenuItem :disabled="llmLoading || hasDiff || !previewSrc" @select="emit('run-tagger')">
+          <Tags /><span>{{ t('tagger') }}</span>
+        </ContextMenuItem>
+      </ContextMenuContent>
+      </ContextMenu>
 
       <!-- Footer Header + Thumbnail Grid -->
       <div class="px-2.5 py-2 flex flex-col gap-2 border-t border-border">
@@ -461,6 +524,23 @@ function onThumbDragEnd() {
         @compositionstart="emit('composition-start')"
         @compositionend="onCompositionEnd"
       />
+      <section v-if="wikiTag" class="flex flex-col gap-2 border-t border-border pt-2 text-xs">
+        <div class="flex items-center justify-between gap-1 flex-wrap">
+          <span class="font-medium text-muted-foreground">{{ t('wiki_title') }}</span>
+          <Button type="button" variant="outline" size="sm" :disabled="wikiBusy"
+            @click="loadDescription(wikiTag, true)">
+            {{ wikiBusy ? t('wiki_loading') : wikiResult ? t('wiki_refresh') : t('wiki_fetch') }}
+          </Button>
+        </div>
+        <p v-if="wikiError" role="alert" class="text-destructive break-words">{{ wikiError }}</p>
+        <template v-if="wikiResult">
+          <span role="status" class="text-muted-foreground break-all">{{ t('wiki_saved', wikiResult.raw_tag) }}</span>
+          <div class="max-h-56 overflow-y-auto whitespace-pre-wrap break-words leading-relaxed select-text">
+            <p v-if="wikiResult.description_zh" class="mb-2">{{ wikiResult.description_zh }}</p>
+            <p>{{ wikiResult.description }}</p>
+          </div>
+        </template>
+      </section>
     </Card>
     </div>
 

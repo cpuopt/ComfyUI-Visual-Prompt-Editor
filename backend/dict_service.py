@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import gzip
 import hashlib
@@ -11,8 +12,12 @@ import os
 import re
 import sqlite3
 import tempfile
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, build_opener
 
 from .security import SecurityError, validate_remote_url
 from .storage import resolve_user_data_dir
@@ -139,11 +144,88 @@ class DictionaryService:
         self.data_dir = data_dir or resolve_user_data_dir()
         self.db_path = self.data_dir / "dict.db"
         self._keys_cache: tuple[str, bytes] | None = None
+        if self.db_path.is_file():
+            with closing(self._connect()) as conn, conn:
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tags'").fetchone():
+                    self._init_details(conn)
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self.db_path))
+    def _connect(self, path: Path | None = None) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(path or self.db_path))
+        conn.execute("PRAGMA foreign_keys = ON")
         conn.row_factory = sqlite3.Row
         return conn
+
+    @staticmethod
+    def _init_details(conn: sqlite3.Connection) -> None:
+        conn.execute("BEGIN")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_tags_raw_tag ON tags(raw_tag)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS tag_details (
+                raw_tag TEXT NOT NULL PRIMARY KEY REFERENCES tags(raw_tag)
+                    ON UPDATE CASCADE ON DELETE CASCADE,
+                description TEXT NOT NULL,
+                description_zh TEXT
+            ) WITHOUT ROWID
+        """)
+        if "description_zh" not in {row[1] for row in conn.execute("PRAGMA table_info(tag_details)")}:
+            conn.execute("ALTER TABLE tag_details ADD COLUMN description_zh TEXT")
+
+    @staticmethod
+    def _wiki_body(raw_tag: str) -> str:
+        class NoRedirect(HTTPRedirectHandler):
+            def redirect_request(self, *args):
+                return None
+
+        params = {"search[title_normalize]": raw_tag, "only": "title,body,is_deleted", "limit": "1"}
+        url = "https://danbooru.donmai.us/wiki_pages.json?" + urlencode(params, safe=",")
+        try:
+            with build_opener(NoRedirect()).open(url, timeout=20) as response:
+                pages = json.loads(response.read(2 * 1024 * 1024))
+        except HTTPError as exc:
+            exc.close()
+            raise DictError("WIKI_HTTP_ERROR", f"Danbooru HTTP {exc.code}", status=502) from exc
+        except (OSError, json.JSONDecodeError, UnicodeError) as exc:
+            raise DictError("WIKI_UNAVAILABLE", "Danbooru Wiki unavailable.", status=502) from exc
+        if not isinstance(pages, list):
+            raise DictError("WIKI_INVALID", "Invalid Danbooru response.", status=502)
+        for page in pages:
+            if (isinstance(page, dict) and not page.get("is_deleted")
+                    and normalize_tag_key(str(page.get("title", ""))) == normalize_tag_key(raw_tag)
+                    and isinstance(page.get("body"), str) and page["body"].strip()):
+                return page["body"]
+        raise DictError("WIKI_MISSING", "No Danbooru Wiki description.", status=404)
+
+    def get_description(self, tag: str) -> dict[str, str | None] | None:
+        key = normalize_tag_key(tag)
+        if not key or not self.db_path.is_file():
+            return None
+        with closing(self._connect()) as db:
+            row = db.execute("""
+                SELECT d.raw_tag, d.description, d.description_zh
+                FROM tags AS t JOIN tag_details AS d ON d.raw_tag = t.raw_tag
+                WHERE t.norm_key = ?
+            """, (key,)).fetchone()
+            return dict(row) if row else None
+
+    async def fetch_description(self, tag: str) -> dict[str, str | None]:
+        key = normalize_tag_key(tag)
+        if not key or not self.db_path.is_file():
+            raise DictError("TAG_MISSING", "Tag not found in local dictionary.", status=404)
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT raw_tag FROM tags WHERE norm_key = ?", (key,)).fetchone()
+        if not row:
+            raise DictError("TAG_MISSING", "Tag not found in local dictionary.", status=404)
+        raw_tag = row["raw_tag"]
+        description = await asyncio.to_thread(self._wiki_body, raw_tag)
+        with closing(self._connect()) as db, db:
+            result = db.execute("""
+                INSERT INTO tag_details(raw_tag, description)
+                SELECT raw_tag, ? FROM tags WHERE raw_tag = ?
+                ON CONFLICT(raw_tag) DO UPDATE SET description = excluded.description
+            """, (description, raw_tag))
+            if not result.rowcount:
+                raise DictError("TAG_MISSING", "Tag removed during dictionary sync.", status=409)
+            return dict(db.execute("SELECT * FROM tag_details WHERE raw_tag = ?", (raw_tag,)).fetchone())
 
     def _init_schema(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -170,6 +252,8 @@ class DictionaryService:
             """
         )
 
+        self._init_details(conn)
+
     def build_from_entries(
         self, entries: list[tuple[str, str, str, int, int]], dict_version: str
     ) -> SyncResult:
@@ -183,7 +267,7 @@ class DictionaryService:
         tmp_path = Path(tmp_name)
 
         try:
-            conn = sqlite3.connect(str(tmp_path))
+            conn = self._connect(tmp_path)
             try:
                 self._init_schema(conn)
                 conn.executemany(
@@ -191,6 +275,17 @@ class DictionaryService:
                     entries,
                 )
                 conn.execute("INSERT INTO tags_fts(tags_fts) VALUES('rebuild')")
+                # Refresh replaces the entire file. Keep descriptions only for exact raw tag matches.
+                if self.db_path.is_file():
+                    conn.execute("ATTACH DATABASE ? AS previous", (str(self.db_path),))
+                    if conn.execute(
+                        "SELECT 1 FROM previous.sqlite_master WHERE type='table' AND name='tag_details'"
+                    ).fetchone():
+                        conn.execute("""
+                            INSERT INTO main.tag_details(raw_tag, description, description_zh)
+                            SELECT d.raw_tag, d.description, d.description_zh FROM previous.tag_details AS d
+                            JOIN main.tags AS t ON t.raw_tag = d.raw_tag
+                        """)
                 conn.execute(
                     "INSERT OR REPLACE INTO meta(key, value) VALUES ('dict_version', ?)",
                     (dict_version,),

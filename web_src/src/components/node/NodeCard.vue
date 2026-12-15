@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { t } from "@/i18n";
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref } from "vue";
 import {
   Image as ImageIcon,
   ZoomIn,
+  Tags,
   Upload,
   Plus,
   ExternalLink,
@@ -50,6 +51,7 @@ const emit = defineEmits<{
   (e: "set-cover-preview", index: number): void;
   (e: "request-height", height: number): void;
   (e: "open-editor"): void;
+  (e: "run-tagger"): void;
 }>();
 
 const localUrl = ref("");
@@ -79,11 +81,7 @@ const previewBoxEl = ref<HTMLDivElement | null>(null);
 const previewImgEl = ref<HTMLImageElement | null>(null);
 const promptHeight = ref(110);
 const previewHeight = ref<number | null>(null);
-const areaWidth = ref(0);
-const areaHeight = ref(0);
-const imageAspect = ref(1);
-const isHorizontal = ref(false);
-let areaResizeObserver: ResizeObserver | null = null;
+const previewReserve = ref<number | null>(null);
 
 const safeActiveIndex = computed(() =>
   props.previews.length > 0
@@ -96,48 +94,6 @@ const previewThumbSrc = computed(() => resolvePreviewThumbSrc(activeItem.value, 
 const hasMultiple = computed(() => props.previews.length > 1);
 const canAppendMore = computed(() => props.previews.length < MAX_PREVIEW_IMAGES);
 
-function evaluateLayoutOrientation() {
-  const w = areaWidth.value;
-  const h = areaHeight.value;
-  if (w <= 0) return;
-  const clampedAspect = Math.max(0.45, Math.min(2.2, imageAspect.value));
-  const ratioThreshold = Math.max(1.25, Math.min(2.15, 0.95 + clampedAspect * 0.65));
-  const idealImgW = Math.min(Math.round(h * clampedAspect), Math.round(w * 0.46));
-  const minHorizontalW = Math.max(360, 190 + 8 + idealImgW);
-  const enterThresholdW = Math.max(minHorizontalW, Math.round(h * ratioThreshold));
-  const exitThresholdW = enterThresholdW - 24;
-
-  if (!isHorizontal.value && w >= enterThresholdW) {
-    isHorizontal.value = true;
-  } else if (isHorizontal.value && w < exitThresholdW) {
-    isHorizontal.value = false;
-  }
-}
-
-const horizontalPreviewWidth = computed(() => {
-  const clampedAspect = Math.max(0.45, Math.min(2.2, imageAspect.value));
-  return Math.max(0, Math.min(Math.round(areaHeight.value * clampedAspect),
-    Math.round(areaWidth.value * 0.48), areaWidth.value - 198));
-});
-
-function onThumbLoad(e: Event) {
-  const img = e.target as HTMLImageElement | null;
-  if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-    imageAspect.value = img.naturalWidth / img.naturalHeight;
-    evaluateLayoutOrientation();
-  }
-}
-
-watch(
-  () => previewSrc.value,
-  (src) => {
-    if (!src) {
-      imageAspect.value = 1;
-      evaluateLayoutOrientation();
-    }
-  }
-);
-
 const hasClipboardContent = ref(true);
 const toastText = ref("");
 let toastTimer: number | null = null;
@@ -147,7 +103,9 @@ function requestHeight(prompt: number, preview: number) {
   if (!area?.parentElement) return;
   const controls = area.parentElement.clientHeight - area.clientHeight;
   const strip = hasMultiple.value && preview > 0 ? 40 : 0;
-  emit("request-height", controls + prompt + preview + 26 + strip);
+  const fields = (urlInputEl.value?.parentElement?.offsetHeight ?? 28)
+    + (area.querySelector("label")?.offsetHeight ?? 28);
+  emit("request-height", controls + fields + 38 + prompt + preview + strip);
 }
 
 function startResizePrompt(e: MouseEvent) {
@@ -156,8 +114,10 @@ function startResizePrompt(e: MouseEvent) {
   e.stopPropagation();
   const startY = e.clientY;
   const startH = mainAreaEl.value?.querySelector("textarea")?.offsetHeight ?? promptHeight.value;
+  const available = startH + (previewBoxEl.value?.parentElement?.offsetHeight ?? 0) - 12;
   const onMove = (ev: MouseEvent) => {
-    promptHeight.value = Math.max(64, Math.min(520, Math.round(startH + (ev.clientY - startY))));
+    promptHeight.value = Math.max(0, Math.min(520, Math.round(startH + (ev.clientY - startY))));
+    previewReserve.value = Math.max(0, available - promptHeight.value);
     if (promptHeight.value > startH) requestHeight(promptHeight.value, 0);
   };
   const onUp = () => {
@@ -179,6 +139,7 @@ function startResizePreview(e: MouseEvent) {
     // Keep the visible split when dragging back out of a compressed card.
     promptHeight.value = prompt;
     previewHeight.value = Math.max(0, Math.min(640, Math.round(startH + (ev.clientY - startY))));
+    previewReserve.value = previewHeight.value + (hasMultiple.value ? 40 : 0);
     if (previewHeight.value > startH) requestHeight(prompt, previewHeight.value);
   };
   const onUp = () => {
@@ -421,64 +382,35 @@ function onPreviewWheel(e: WheelEvent) {
   stepPreview(e.deltaY > 0 ? 1 : -1);
 }
 
-onMounted(() => {
-  if (typeof ResizeObserver !== "undefined" && mainAreaEl.value) {
-    areaResizeObserver = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      if (!rect) return;
-      areaWidth.value = Math.round(rect.width);
-      areaHeight.value = Math.round(rect.height);
-      evaluateLayoutOrientation();
-    });
-    areaResizeObserver.observe(mainAreaEl.value);
-  }
-});
-
 onBeforeUnmount(() => {
-  areaResizeObserver?.disconnect();
   if (toastTimer !== null) window.clearTimeout(toastTimer);
 });
 </script>
 
 <template>
   <div
-    class="vpe-root dark w-full h-full min-w-0 min-h-0 flex flex-col gap-1.5 py-0.5 text-foreground select-none"
+    class="vpe-root vpe-card dark relative w-full h-full min-w-0 min-h-0 flex flex-col gap-1.5 py-0.5 text-foreground select-none"
     @mousedown.stop
   >
-    <!-- 1 & 2. Adaptive Main Area: Prompt Textarea + Image Preview -->
-    <div
-      ref="mainAreaEl"
-      :class="[
-        'flex-1 min-w-0 min-h-0 flex',
-        isHorizontal ? 'flex-row gap-2 items-stretch' : 'flex-col gap-1.5',
-      ]"
-    >
+    <div ref="mainAreaEl" class="vpe-main flex-1 min-w-0 min-h-0">
+      <div class="vpe-layout" :style="previewReserve === null ? undefined : { '--preview-reserve': previewReserve + 'px' }">
       <!-- Prompt Textarea -->
-      <div
-        :class="[
-          'flex flex-col min-w-0',
-          isHorizontal ? 'flex-1 h-full min-h-0' : 'shrink-0 max-h-[calc(100%-18px)]',
-        ]"
-      >
+      <div class="vpe-prompt flex flex-col min-w-0 min-h-0">
         <textarea
           :value="selfText"
           spellcheck="false"
           :placeholder="t('enter_a_prompt_or_select_open_editor')"
           :style="{
-            height: isHorizontal ? '100%' : `${promptHeight}px`,
-            lineHeight: 'normal',
+            '--prompt-height': `${promptHeight}px`,
+            lineHeight: '1.4',
             fontSize: 'var(--comfy-textarea-font-size, 12px)',
             backgroundColor: 'var(--comfy-input-bg, var(--background))',
           }"
-          :class="[
-            'w-full rounded-md border border-input px-2.5 py-1.5 font-mono text-foreground placeholder:text-muted-foreground shadow-xs outline-none resize-none overflow-y-auto focus-visible:ring-1 focus-visible:ring-ring select-text',
-            isHorizontal ? 'flex-1 min-h-0' : 'min-h-0 shrink',
-          ]"
+          class="w-full min-h-0 rounded-md border border-input px-2.5 py-1.5 font-mono text-foreground placeholder:text-muted-foreground shadow-xs outline-none resize-none overflow-y-auto focus-visible:ring-1 focus-visible:ring-ring select-text"
           @input="emit('update:selfText', ($event.target as HTMLTextAreaElement).value)"
           @wheel.stop
         />
         <div
-          v-if="!isHorizontal"
           class="h-2.5 -mt-0.5 flex items-center justify-center cursor-ns-resize group/handle shrink-0"
           :title="t('drag_to_resize_the_prompt_field')"
           @mousedown="startResizePrompt"
@@ -488,24 +420,18 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- Multi-Image Preview Area -->
-      <div
-        :style="isHorizontal ? { width: `${horizontalPreviewWidth}px` } : undefined"
-        :class="[
-          'flex flex-col min-w-0 min-h-0 gap-1 overflow-hidden',
-          isHorizontal ? 'shrink h-full' : 'flex-1',
-        ]"
-      >
+      <div class="vpe-preview flex flex-col min-w-0 min-h-0 gap-1 overflow-hidden">
         <ContextMenu @update:open="probeClipboardOnMenuOpen">
           <ContextMenuTrigger as-child>
             <div
               ref="previewBoxEl"
               tabindex="0"
-              :style="!isHorizontal && previewHeight !== null ? { height: `${previewHeight}px` } : undefined"
+              :style="previewHeight !== null ? { '--preview-flex': `0 1 ${previewHeight}px` } : undefined"
               :title="previewSrc ? t('click_to_select_then_paste_with_ctrl') : t('click_to_select_then_paste_with_ctrl_309')"
               :class="[
                 'group relative w-full min-w-0 min-h-0 rounded-lg border border-dashed border-border bg-muted/40 flex items-center justify-center overflow-hidden cursor-pointer outline-none transition-colors hover:border-ring',
                 isPreviewFocused && 'border-solid border-[var(--vpe-highlight)] ring-2 ring-inset ring-[var(--vpe-highlight)] bg-[var(--vpe-highlight-soft)]',
-                isHorizontal || previewHeight === null ? 'flex-1' : 'shrink',
+                'vpe-preview-box',
               ]"
               @click="onPreviewClick"
               @focus="isPreviewFocused = true"
@@ -520,8 +446,7 @@ onBeforeUnmount(() => {
                   :alt="t('reference_image', safeActiveIndex + 1)"
                   decoding="async"
                   loading="lazy"
-                  class="w-full h-full min-w-0 min-h-0 max-w-full max-h-full object-contain block rounded-sm p-1"
-                  @load="onThumbLoad"
+                  class="absolute inset-0 w-full h-full object-contain block rounded-sm p-1"
                 />
 
                 <!-- Multi-image Index Badge -->
@@ -556,6 +481,10 @@ onBeforeUnmount(() => {
                 <div
                   class="absolute top-1.5 right-1.5 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity"
                 >
+                  <Button variant="secondary" size="icon-sm" class="bg-background/85 border border-border shadow-xs"
+                    :title="t('tagger')" :aria-label="t('tagger')" :disabled="editorOpen" @click.stop="emit('run-tagger')">
+                    <Tags />
+                  </Button>
                   <Button
                     variant="secondary"
                     size="icon-sm"
@@ -631,6 +560,9 @@ onBeforeUnmount(() => {
           </ContextMenuTrigger>
 
           <ContextMenuContent :dark="true" class="min-w-[156px]">
+            <ContextMenuItem :disabled="!previewSrc || editorOpen" @select="emit('run-tagger')">
+              <Tags /><span>{{ t('tagger') }}</span>
+            </ContextMenuItem>
             <ContextMenuItem :disabled="!previewSrc" @select="onCopyImage">
               <Copy />
               <span>{{ t('copy_current_image') }}</span>
@@ -685,8 +617,8 @@ onBeforeUnmount(() => {
 
         <!-- Compact Filmstrip (only shown when 2+ images exist) -->
         <div
-          v-if="hasMultiple && (isHorizontal ? areaHeight >= 56 : areaHeight - promptHeight >= 82)"
-          class="flex min-w-0 items-center gap-1 overflow-x-auto py-0.5 shrink-0"
+          v-if="hasMultiple"
+          class="vpe-filmstrip flex min-w-0 items-center gap-1 overflow-x-auto py-0.5 shrink-0"
           @wheel.stop
         >
           <div
@@ -729,7 +661,6 @@ onBeforeUnmount(() => {
         </div>
 
         <div
-          v-if="!isHorizontal"
           class="h-2.5 -mt-0.5 flex items-center justify-center cursor-ns-resize group/handle shrink-0"
           :title="t('drag_to_resize_the_preview')"
           @mousedown="startResizePreview"
@@ -737,10 +668,8 @@ onBeforeUnmount(() => {
           <div class="w-8 h-1 rounded-full bg-border group-hover/handle:bg-ring transition-colors" />
         </div>
       </div>
-    </div>
-
     <!-- 3. Add Image by URL Input (Append-only, not bound to active image) -->
-    <div class="flex items-center gap-1.5 shrink-0">
+    <div class="vpe-url flex items-center gap-1.5 shrink-0 min-w-0">
       <input
         ref="urlInputEl"
         v-model="localUrl"
@@ -765,21 +694,28 @@ onBeforeUnmount(() => {
         {{ urlLoading ? t('fetching_image') : t('fetch') }}
       </Button>
     </div>
-
-    <!-- 4. Separator Input Row -->
-    <div class="flex items-center gap-2 shrink-0">
-      <span class="text-[11px] font-medium text-muted-foreground shrink-0">{{ t('separator') }}</span>
-      <input
-        type="text"
-        :value="separator"
-        placeholder=", "
-        style="background-color: var(--comfy-input-bg, var(--background));"
-        class="flex-1 min-w-0 h-7 rounded-md border border-input px-2 text-xs font-mono text-foreground placeholder:text-muted-foreground shadow-xs outline-none focus-visible:ring-1 focus-visible:ring-ring select-text"
-        @input="emit('update:separator', ($event.target as HTMLInputElement).value)"
-      />
+      <label
+        class="vpe-separator flex items-center gap-1.5 shrink-0 min-w-0"
+        :title="t('separator')"
+        @pointerdown.stop
+        @keydown.stop
+        @dblclick.stop
+      >
+        <span class="text-[11px] font-medium text-muted-foreground shrink-0">{{ t('separator') }}</span>
+        <input
+          type="text"
+          :aria-label="t('separator')"
+          :value="separator"
+          placeholder=", "
+          style="background-color: var(--comfy-input-bg, var(--background));"
+          class="flex-1 min-w-0 h-7 rounded-md border border-input px-2 text-xs font-mono text-foreground placeholder:text-muted-foreground shadow-xs outline-none focus-visible:ring-1 focus-visible:ring-ring select-text"
+          @input="emit('update:separator', ($event.target as HTMLInputElement).value)"
+        />
+      </label>
+      </div>
     </div>
 
-    <!-- 5. Open Editor Button -->
+    <!-- 4. Open Editor Button -->
     <Button
       variant="default"
       size="sm"
@@ -829,3 +765,47 @@ onBeforeUnmount(() => {
     />
   </div>
 </template>
+
+<style scoped>
+.vpe-card { container: vpe-card / inline-size; }
+.vpe-main { container: vpe-main / size; }
+.vpe-layout {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 6px;
+}
+.vpe-prompt { flex: none; }
+.vpe-prompt textarea {
+  min-height: calc(2lh + 0.75rem + 2px);
+  height: var(--prompt-height);
+  /* Two fields, three gaps and both resize handles. Reserve a square preview
+     until the prompt reaches two lines, then let the preview shrink. */
+  max-height: calc(100cqh - 4.5rem - 22px - var(--preview-reserve, 100cqw));
+}
+.vpe-preview {
+  container: vpe-preview / size;
+  flex: 1;
+}
+.vpe-preview-box { flex: var(--preview-flex, 1); }
+
+@container vpe-preview (height < 68px) {
+  .vpe-filmstrip { display: none; }
+}
+@container vpe-main (min-width: 360px) and (min-aspect-ratio: 8/5) {
+  .vpe-layout {
+    display: grid;
+    grid-template-columns: minmax(190px, 1fr) min(100cqh, 48%, 100% - 198px);
+    grid-template-rows: minmax(0, 1fr) auto auto;
+    grid-template-areas: "prompt preview" "separator preview" "url preview";
+    column-gap: 8px;
+  }
+  .vpe-prompt { grid-area: prompt; }
+  .vpe-prompt textarea { max-height: none; }
+  .vpe-separator { grid-area: separator; }
+  .vpe-url { grid-area: url; }
+  .vpe-preview { grid-area: preview; }
+  .vpe-prompt textarea, .vpe-preview-box { flex: 1; }
+  .vpe-layout .cursor-ns-resize { display: none; }
+}
+</style>

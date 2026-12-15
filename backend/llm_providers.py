@@ -70,7 +70,7 @@ def catalog(llm):
 
 
 def resolve_model(llm, secrets, selection="", vision=False):
-    ref = selection or (vision and llm.get("vision_model")) or llm.get("model")
+    ref = selection
     provider, model = catalog(llm).get(ref, ({}, ""))
     if not provider or provider["type"] != "openai":
         return "", "", ""

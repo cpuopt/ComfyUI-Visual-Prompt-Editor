@@ -12,6 +12,7 @@ from .asset_service import AssetError, AssetService, decode_data_uri_bytes
 from .dict_service import DictError, DictionaryService
 from .favorites_service import FavoritesError, FavoritesService
 from .llm_service import LLMError, LLMService
+from .tagger_service import TaggerService
 from .chat_store import ChatError, ChatStore
 from .chat_service import ChatService
 from .chat_routes import register_chat_routes
@@ -40,6 +41,7 @@ class ServiceContainer:
             self.dict_service, self.config_store, self.data_dir
         )
         self.llm_service = LLMService(self.config_store, self.asset_service)
+        self.tagger_service = TaggerService(self.asset_service)
         self.favorites_service = FavoritesService(self.data_dir)
         self.chat_store = ChatStore(self.data_dir)
         self.chat_service = ChatService(self.config_store, self.asset_service, self.chat_store)
@@ -161,6 +163,18 @@ def register_routes() -> bool:
             }
         )
 
+    async def handle_dict_description(request: Any, request_id: str) -> Any:
+        if request.method == "GET":
+            data = services.dict_service.get_description(request.query.get("tag", ""))
+            return web.json_response({"ok": True, "request_id": request_id, "data": data},
+                                     headers={"Cache-Control": "no-store"})
+        body = await request.json()
+        tag = body.get("tag") if isinstance(body, dict) else None
+        if not isinstance(tag, str) or not tag.strip():
+            raise DictError("INVALID_TAG", "A tag is required.")
+        data = await services.dict_service.fetch_description(tag)
+        return web.json_response({"ok": True, "request_id": request_id, "data": data})
+
     async def handle_dict_keys(request: Any, request_id: str) -> Any:
         version, gz_payload = services.dict_service.get_normalized_keys_gzip()
         return web.Response(
@@ -195,6 +209,11 @@ def register_routes() -> bool:
                 },
             }
         )
+
+    async def handle_tagger_run(request: Any, request_id: str) -> Any:
+        body = await request.json()
+        result = await services.tagger_service.run(body if isinstance(body, dict) else {})
+        return web.json_response({"ok": True, "request_id": request_id, "data": result})
 
     async def handle_llm_run(request: Any, request_id: str) -> Any:
         body = await request.json()
@@ -368,10 +387,13 @@ def register_routes() -> bool:
     routes.get(f"{API_PREFIX}/config")(wrap_handler("get_config", handle_get_config))
     routes.post(f"{API_PREFIX}/config")(wrap_handler("post_config", handle_post_config))
     routes.post(f"{API_PREFIX}/dict/sync")(wrap_handler("dict_sync", handle_dict_sync))
+    routes.post(f"{API_PREFIX}/dict/description")(wrap_handler("dict_description", handle_dict_description))
+    routes.get(f"{API_PREFIX}/dict/description")(wrap_handler("dict_description_local", handle_dict_description))
     routes.get(f"{API_PREFIX}/dict/keys")(wrap_handler("dict_keys", handle_dict_keys))
     routes.get(f"{API_PREFIX}/dict/search")(wrap_handler("dict_search", handle_dict_search))
     routes.post(f"{API_PREFIX}/translate/batch")(wrap_handler("translate_batch", handle_translate_batch))
     routes.post(f"{API_PREFIX}/llm/run")(wrap_handler("llm_run", handle_llm_run))
+    routes.post(f"{API_PREFIX}/tagger/run")(wrap_handler("tagger_run", handle_tagger_run))
     routes.post(f"{API_PREFIX}/llm/models")(wrap_handler("llm_models", handle_llm_models))
     routes.post(f"{API_PREFIX}/assets/upload")(wrap_handler("asset_upload", handle_asset_upload))
     routes.post(f"{API_PREFIX}/assets/cache-url")(wrap_handler("asset_cache_url", handle_asset_cache_url))

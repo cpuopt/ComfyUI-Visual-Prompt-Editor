@@ -39,7 +39,7 @@ def test_discovery_images_and_login(host, tmp_path):
         assert result["vision_models"] == ["vision"] and result["efforts"]["vision"] == ["ultra"]
         assert result["auth"] == "chatgpt"
         for preset in ("local_rewrite", "image_reverse_infer"):
-            result = await service.run({"preset_id": preset, "reasoning_effort": "ultra",
+            result = await service.run({"model": "@local:vision", "preset_id": preset, "reasoning_effort": "ultra",
                                         "asset_hash": "preview" if preset == "image_reverse_infer" else None})
             assert result["result_text"] == "OK"
         turn = calls(log, "turn/start")[-1]
@@ -48,7 +48,7 @@ def test_discovery_images_and_login(host, tmp_path):
         assert "do-not-forward" not in log.read_text(encoding="utf-8")
         (tmp_path / "unsafe").touch()
         with pytest.raises(LLMError, match="MCP disabled"):
-            await service.run({"preset_id": "local_rewrite"})
+            await service.run({"model": "@local:vision", "preset_id": "local_rewrite"})
         assert len(calls(log, "turn/start")) == 2
         (tmp_path / "logout").touch()
         with pytest.raises(LLMError, match="codex login"):
@@ -61,6 +61,7 @@ def test_chat_lifecycle(host, tmp_path, monkeypatch):
     store = ChatStore(tmp_path)
     chat = ChatService(config, assets, store)
     cid = store.create()["id"]
+    chat.update(cid, {"action": "settings", "revision": 0, "model": "@local:vision"})
 
     def begin(**kw):
         return chat.begin(cid, {"revision": store.get(cid)["revision"], **kw})

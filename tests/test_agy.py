@@ -39,14 +39,14 @@ def test_models_edit_and_reverse(host):
     async def run():
         listing = await service.list_models(provider_id="local", api_key="never-send")
         assert listing == {"models": ["text", "vision"], "efforts": {"text": [], "vision": ["Low", "Extra"]}, "images": True}
-        result = await service.run({"preset_id": "local_rewrite", "full_text": "星空"})
+        result = await service.run({"model": "@local:vision", "preset_id": "local_rewrite", "full_text": "星空"})
         assert result["result_text"] == "vision:Low"
-        result = await service.run({"preset_id": "image_reverse_infer", "asset_hash": "image", "reasoning_effort": "Extra"})
+        result = await service.run({"model": "@local:vision", "preset_id": "image_reverse_infer", "asset_hash": "image", "reasoning_effort": "Extra"})
         assert result["result_text"] == "vision:Extra"
         assert requests(log, "session/prompt")[-1]["prompt"][-1] == {"type": "image", "mimeType": "image/png", "data": "YWJj"}
         assert "never-send" not in log.read_text()
         with pytest.raises(LLMError, match="Unsupported reasoning"):
-            await service.run({"preset_id": "local_rewrite", "reasoning_effort": "max"})
+            await service.run({"model": "@local:vision", "preset_id": "local_rewrite", "reasoning_effort": "max"})
     asyncio.run(run())
 
 
@@ -55,6 +55,7 @@ def test_replay_and_cancellation(host, tmp_path):
     store = ChatStore(tmp_path)
     chat = ChatService(config, assets, store)
     cid = store.create()["id"]
+    chat.update(cid, {"action": "settings", "revision": 0, "model": "@local:vision"})
 
     def begin(**kw):
         return chat.begin(cid, {"revision": store.get(cid)["revision"], **kw})
