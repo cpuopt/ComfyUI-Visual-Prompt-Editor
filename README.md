@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  A standalone ComfyUI custom node with multi-image reference previews, a VS Code-inspired plain-text Danbooru tag &amp; natural-language prompt editor (CodeMirror 6), synchronized incremental translation, and an OpenAI-compatible multimodal AI copilot.
+  Write prompts alongside reference images in a single ComfyUI node. Mix Danbooru tags with prose, read translations as you type, and pass the prompt and selected original image to separate parts of your workflow.
 </p>
 
 <p align="center">
@@ -14,13 +14,21 @@
 
 ---
 
+## From reference image to prompt
+
+1. **Pick an image.** Paste or drop up to eight references and click a thumbnail to select one. Connect `text` to a text encoder and `image` to a node such as VAE Encode. For text-only workflows, leave `image` disconnected.
+2. **Draft a prompt.** Extract tags ranked by confidence with the [local Image Tagger](#image-tagger), or ask a vision model to describe the scene. Review the diff before applying changes.
+3. **Refine the details.** For an unfamiliar tag, click **Fetch and save** in the Danbooru Wiki panel on the left. Type `/` to insert a favorite snippet, or select a sentence for a targeted AI rewrite.
+
+[Installation](#installation) · [AI setup and presets](#ai-setup-and-presets) · [Node reference](#node-reference) · [Keyboard shortcuts](#keyboard-shortcuts)
+
 ## Screenshots
 
 The screenshots use sample reference images, prompts, favorites, translations, and AI responses. The editor supports light and dark themes.
 
 ### ComfyUI node
 
-Up to **8 reference images** per node, with thumbnails and text input. Reference image changes preserve ComfyUI execution caching.
+Click a thumbnail to select the output image. The node shows the current reference alongside your prompt.
 
 | Light | Dark |
 | --- | --- |
@@ -113,9 +121,9 @@ Full screenshots · [Dashed border](./docs/images/feature-tour-dark/09-editing-d
   - Single-line horizontal scroll layout with a one-shot **Wrap Lines** toolbar button (wraps long tag lines at commas and splits multi-sentence lines with real newlines without splitting single sentences), configurable VS Code-style visuals & per-theme custom colors (**Settings → Appearance**): active-line top/bottom hairline border, active line-number highlight, line numbers, bracket matching (`()` `[]` `{}`), cursor-on-tag duplicate highlights & selection occurrence highlights, VS Code-style scrollbar/selection/caret, soft-background active range highlight (with optional `dashed`/`solid` borders), and custom editor/text/translation/gutter/selection colors.
 - **Multi-Image Reference Preview (Up to 8 Images)**
   - Attach reference images via paste, drag-and-drop, local upload, or URL with thumbnail switching and lightbox zoom.
-  - Preview metadata is stored in `node.properties.vpe_meta`, so swapping reference images never invalidates ComfyUI execution caching.
+  - Selecting a thumbnail updates `preview_hash`. The `image` output sends just the selected original.
 - **Multimodal AI Copilot**
-  - OpenAI-compatible chat & vision API support for local selection rewrite, image-to-prompt reverse inference, custom presets, and inline diff preview before applying.
+  - Discuss composition in a multi-turn chat, then use a rewrite or image-to-prompt preset and review the diff. Choose an OpenAI-compatible API, Gemini (agy), or Codex.
 - **Dual-Frontend Compatible**
   - Works with both ComfyUI Vue Frontend (Nodes 2.0) and LiteGraph fallback.
 
@@ -140,6 +148,27 @@ The plugin follows the language selected in ComfyUI's **Settings → Comfy → L
 
 ---
 
+## AI setup and presets
+
+Open **Settings → LLM access**. To use an OpenAI-compatible API, add a provider, enter its base URL and key, then fetch the model list or enter a model ID manually. Image-to-prompt requests require a vision model.
+
+**Gemini (agy)** and **Codex** are pinned at the top of the provider list. Install the corresponding CLI on the ComfyUI host and sign in as the account that runs ComfyUI. Open the provider, click **Connect and fetch models**, then select the models to enable. The [Gemini](./docs/antigravity.md) and [Codex](./docs/codex.md) setup guides are in Chinese.
+
+### Save recurring instructions as presets
+
+In **Settings → Presets**, filter by edit or image-to-prompt mode, search by name or prompt text, or duplicate a preset to make a variation. Type `/` in the system prompt or user prompt template, choose a placeholder with the arrow keys, and press `Enter` or `Tab` to insert it.
+
+| Placeholder | Content | Example instruction |
+| --- | --- | --- |
+| `{tags}` | Tags only | Group `{tags}` by subject, clothing, and background. Remove duplicates. |
+| `{prompts}` | Full prompt | Keep the characters and composition in `{prompts}` and change the lighting to warm sunset backlighting. |
+
+In the main editor, `/` inserts a favorite. In a preset, `/` inserts a variable. Save fixed text such as a favorite style description as a snippet.
+
+### Multimodal chat
+
+Attach up to eight images per message (PNG, JPEG, or WebP, up to 10 MB each). Open chat history from any node to resume a conversation. Restoring a checkpoint permanently deletes all messages after it.
+
 ## Image Tagger
 
 Hover over the node or editor preview and click the tag icon in the upper right, or right-click and choose **Image Tagger**. Review the diff, choose **Append** (a new line, the default) or **Replace** (the entire prompt), then apply or discard. Tags follow the editor's underscore and comma spacing preferences.
@@ -159,7 +188,11 @@ The CPU model loads on demand and unloads after two idle minutes. Tagging runs l
 | `text` | Optional Input | `STRING` | Upstream prompt text to prepend (force input) |
 | `separator` | Required Widget | `STRING` | Join separator (default `, `, supports `\n`, `\t`, `\\`); omitted automatically if either side is empty |
 | `self_text` | Required Widget | `STRING` | Prompt edited in the visual modal (`/* ... */` mute blocks are stripped on execution) |
+| `preview_hash` | Optional Input | `STRING` | Updated automatically when you select a reference |
 | `text` | Output | `STRING` | Final concatenated prompt string |
+| `image` | Output | `IMAGE` | One selected original image, oriented according to EXIF and converted to RGB |
+
+With no image selected, branches that depend on the image are blocked. The text output still works. If a thumbnail survives a workflow transfer but the original is unavailable, upload the original again on the new host.
 
 ---
 
@@ -180,16 +213,22 @@ The CPU model loads on demand and unloads after two idle minutes. Tagging runs l
 
 ## Configuration & Privacy
 
-All persistent runtime files are stored outside the git repository under `<comfyui_user_dir>/visual_prompt_editor/`:
+The workflow stores node metadata and the browser remembers some interface preferences. The ComfyUI host stores the following data under `<comfyui_user_dir>/visual_prompt_editor/`.
 
 - `config.json` — Dictionary URL, formatting/appearance toggles, translation & LLM endpoints/presets.
 - `secrets.json` — API keys only (never written to workflow JSON and never returned in full to the browser).
 - `dict.db` — Local SQLite FTS5 Danbooru dictionary and incremental translation cache.
 - `assets/` — SHA-256 deduplicated preview image cache (LRU capped).
+- `favorites.sqlite` and `favorites_images/` — Saved snippets and their previews.
+- `chat.sqlite` — Chat history and checkpoints shared across nodes.
+
+Copying a workflow JSON file does not transfer these files. Online translation may send text to a provider. AI requests may include prompts, images, and prior messages. CLI providers use the host account’s quota. Enable them only on trusted instances.
 
 ---
 
 ## Development
+
+The [architecture guide](./DESIGN.md) covers node execution, client-server communication, and storage.
 
 ```bash
 # Frontend (Vue 3 + TypeScript + Tailwind CSS v4 + CodeMirror 6)

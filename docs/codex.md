@@ -3,7 +3,7 @@
 插件通过 ComfyUI 主机上的 Codex App Server 调用模型。实测版本为 Windows codex-cli 0.177.1。
 
 1. 使用启动 ComfyUI 的系统账号登录 Codex。可在主机终端执行 `codex login`。
-2. 重启 ComfyUI 并刷新页面。进入「插件设置 → LLM接入 → 添加提供商」，选择「Codex CLI (codex)」。
+2. 重启 ComfyUI 并刷新页面。进入「插件设置 → LLM接入」，点击列表顶部的「Codex」。
 3. 点击「检测并获取模型」。检查登录方式、版本和图文标记，勾选要使用的模型。设置自动保存。
 4. 在修改、反推、对话的模型菜单选择 Codex 分组中的模型。推理强度以该模型实际返回的选项为准。切换账号后请重新获取模型。
 
