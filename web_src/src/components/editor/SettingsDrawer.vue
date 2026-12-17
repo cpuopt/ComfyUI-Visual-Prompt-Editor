@@ -3,6 +3,7 @@ import { t } from "@/i18n";
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { PanelRightClose, RotateCcw } from "@lucide/vue";
 import ProviderSettings from "./ProviderSettings.vue";
+import PresetSettings from "./PresetSettings.vue";
 import { providersFor } from "@/ai/providers";
 import type { LlmProvider } from "@/types";
 import type { VpeApiClient } from "@/api/client";
@@ -21,19 +22,11 @@ import Button from "@/components/ui/button/Button.vue";
 import Input from "@/components/ui/input/Input.vue";
 import ModelSelect from "@/components/common/ModelSelect.vue";
 import PluginSelect from "@/components/common/PluginSelect.vue";
-import Textarea from "@/components/ui/textarea/Textarea.vue";
 import Badge from "@/components/ui/badge/Badge.vue";
 import Tabs from "@/components/ui/tabs/Tabs.vue";
 import TabsList from "@/components/ui/tabs/TabsList.vue";
 import TabsTrigger from "@/components/ui/tabs/TabsTrigger.vue";
 import TabsContent from "@/components/ui/tabs/TabsContent.vue";
-
-const MODE_KEYS: LLMPresetId[] = ["local_rewrite", "image_reverse_infer"];
-
-const MODE_LABELS = computed<Record<LLMPresetId, string>>(() => ({
-  local_rewrite: t('edit'),
-  image_reverse_infer: t('reverse_prompt'),
-}));
 
 function normalizeMode(raw: string | undefined): LLMPresetId {
   return raw === "image_reverse_infer" ? "image_reverse_infer" : "local_rewrite";
@@ -64,8 +57,10 @@ const COLOR_FIELDS = computed<Array<{ key: ColorFieldKey; label: string }>>(() =
   { key: "editor_bg", label: t('editor_background') },
   { key: "text_color", label: t('source_text') },
   { key: "tag_text_color", label: t('tag_source_text') },
+  { key: "unknown_tag_text_color", label: t('unknown_tag_source_text') },
   { key: "sentence_text_color", label: t('sentence_source_text') },
-  { key: "translation_text", label: t('translation_text') },
+  { key: "dict_translation_text", label: t('dict_translation_text') },
+  { key: "api_translation_text", label: t('api_translation_text') },
   { key: "gutter_text", label: t('line_number_text') },
   { key: "active_gutter_text", label: t('active_line_number') },
   { key: "active_line_border", label: t('active_line_border') },
@@ -277,39 +272,17 @@ const llmStream = ref(true);
 const llmTimeoutSeconds = ref(180);
 
 const draftCustomPresets = ref<CustomLLMPreset[]>([]);
-const expandedPresets = ref(new Set<string>());
-
-function togglePreset(id: string) {
-  const expanded = expandedPresets.value;
-  if (expanded.has(id)) expanded.delete(id);
-  else expanded.add(id);
-}
-
-function addPreset() {
-  const id = `preset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  const names = new Set(draftCustomPresets.value.map(p => p.name));
-  let index = 1;
-  while (names.has(t("new_preset", String(index)))) index++;
-  draftCustomPresets.value.unshift({
-    id, name: t("new_preset", String(index)), preset_id: "local_rewrite",
-    system_prompt: "", instruction: "",
-  });
-  expandedPresets.value.add(id);
-}
-
-function onDeletePreset(preset: CustomLLMPreset) {
-  expandedPresets.value.delete(preset.id);
-  draftCustomPresets.value = draftCustomPresets.value.filter(p => p.id !== preset.id);
-  void flushAutoSave();
-}
 
 function normalizePalette(raw?: Partial<EditorColorPalette>): EditorColorPalette {
   return {
     editor_bg: raw?.editor_bg ?? "",
     text_color: raw?.text_color ?? "",
     tag_text_color: raw?.tag_text_color ?? "",
+    unknown_tag_text_color: raw?.unknown_tag_text_color ?? "",
     sentence_text_color: raw?.sentence_text_color ?? "",
     translation_text: raw?.translation_text ?? "",
+    dict_translation_text: raw?.dict_translation_text ?? "",
+    api_translation_text: raw?.api_translation_text ?? "",
     gutter_text: raw?.gutter_text ?? "",
     active_gutter_text: raw?.active_gutter_text ?? "",
     active_line_border: raw?.active_line_border ?? "",
@@ -340,7 +313,6 @@ function syncFromConfig(cfg: PublicConfig) {
       DEFAULT_EDITOR_APPEARANCE.highlight_active_line_gutter,
     show_line_numbers:
       cfg.editor_appearance?.show_line_numbers ?? DEFAULT_EDITOR_APPEARANCE.show_line_numbers,
-    word_wrap: cfg.editor_appearance?.word_wrap ?? DEFAULT_EDITOR_APPEARANCE.word_wrap,
     bracket_matching:
       cfg.editor_appearance?.bracket_matching ?? DEFAULT_EDITOR_APPEARANCE.bracket_matching,
     highlight_selection_matches:
@@ -662,7 +634,12 @@ function onDrawerResizeReset() {
         <TabsTrigger value="presets">{{ t('presets') }}</TabsTrigger>
       </TabsList>
 
-      <div class="flex-1 min-h-0 overflow-y-auto pr-0.5">
+      <div
+        :class="[
+          'flex-1 min-h-0 pr-0.5',
+          activeTab === 'presets' || activeTab === 'llm' ? 'overflow-hidden flex flex-col' : 'overflow-y-auto',
+        ]"
+      >
         <TabsContent value="dictionary" class="flex flex-col gap-3">
           <div class="flex flex-col gap-1.5">
             <div class="flex items-center justify-between gap-2">
@@ -779,15 +756,6 @@ function onDrawerResizeReset() {
 
             <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
               <input
-                v-model="appearance.word_wrap"
-                type="checkbox"
-                class="accent-primary cursor-pointer"
-              />
-              <span>{{ t('wrap_long_lines') }}</span>
-            </label>
-
-            <label class="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
-              <input
                 v-model="appearance.bracket_matching"
                 type="checkbox"
                 class="accent-primary cursor-pointer"
@@ -822,7 +790,7 @@ function onDrawerResizeReset() {
                   type="button"
                   :class="[
                     'px-2 py-0.5 rounded-sm transition-colors cursor-pointer',
-                    (appearance.active_inline_border_style || 'dashed') === opt.value
+                    (appearance.active_inline_border_style || 'none') === opt.value
                       ? 'bg-background text-foreground shadow-xs font-medium'
                       : 'text-muted-foreground hover:text-foreground',
                   ]"
@@ -1066,11 +1034,17 @@ function onDrawerResizeReset() {
         </TabsContent>
 
         <!-- Tab 3: LLM Models -->
-        <TabsContent value="llm" class="flex flex-col gap-3">
-          <ProviderSettings v-model="providers" :api="api" :keys="providerKeys" :is-dark="isDark" :flush-settings="flushAutoSave" />
+        <TabsContent value="llm" class="flex-1 min-h-0 flex flex-col gap-2.5">
+          <ProviderSettings
+            v-model="providers"
+            :api="api"
+            :keys="providerKeys"
+            :is-dark="isDark"
+            :open="open"
+            :flush-settings="flushAutoSave"
+          />
 
-
-          <div class="flex items-center justify-between gap-2 pt-1">
+          <div class="shrink-0 border-t border-border pt-2.5 flex items-center justify-between gap-2">
             <label class="inline-flex items-center gap-2 text-xs text-foreground cursor-pointer select-none">
               <input
                 v-model="llmStream"
@@ -1079,60 +1053,30 @@ function onDrawerResizeReset() {
               />
               <span>{{ t('llm_stream_response') }}</span>
             </label>
-          </div>
 
-          <div class="flex flex-col gap-1.5">
-            <label class="text-xs font-medium text-muted-foreground">
-              {{ t('llm_timeout_seconds') }}
+            <label class="inline-flex items-center gap-1.5 text-xs text-muted-foreground shrink-0">
+              <span>{{ t('llm_timeout_short') }}</span>
+              <Input
+                :model-value="String(llmTimeoutSeconds)"
+                type="number"
+                min="5"
+                step="1"
+                class="h-7 w-16 px-2 text-right text-xs font-mono tabular-nums"
+                :aria-label="t('llm_timeout_seconds')"
+                @update:model-value="llmTimeoutSeconds = Math.max(5, Math.round(Number($event) || 180))"
+              />
+              <span>{{ t('seconds_unit') }}</span>
             </label>
-            <Input
-              :model-value="String(llmTimeoutSeconds)"
-              type="number"
-              min="5"
-              step="1"
-              @update:model-value="llmTimeoutSeconds = Math.max(5, Math.round(Number($event) || 180))"
-            />
           </div>
         </TabsContent>
 
-        <TabsContent value="presets" class="flex flex-col gap-3">
-          <div class="flex items-center justify-between gap-2">
-            <span class="text-xs font-medium text-muted-foreground">{{ t('manage_custom_presets') }}</span>
-            <Button size="xs" @click="addPreset">{{ t('add_preset') }}</Button>
-          </div>
-          <div v-if="!draftCustomPresets.length" class="text-xs text-muted-foreground text-center py-3 border border-dashed border-border rounded-md">
-            {{ t('no_custom_presets') }}
-          </div>
-          <div v-for="p in draftCustomPresets" :key="p.id"
-            class="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-2 text-xs">
-            <div class="flex items-center gap-1.5">
-              <Badge variant="secondary">{{ MODE_LABELS[p.preset_id] }}</Badge>
-              <span class="flex-1 truncate text-foreground" :title="p.name">{{ p.name.trim() || t('unnamed_preset') }}</span>
-              <Button variant="outline" size="xs" :aria-expanded="expandedPresets.has(p.id)" @click="togglePreset(p.id)">
-                {{ expandedPresets.has(p.id) ? t('collapse_preset') : t('expand_preset') }}
-              </Button>
-              <Button variant="ghost" size="xs" class="text-destructive hover:text-destructive" @click="onDeletePreset(p)">
-                {{ t('delete') }}
-              </Button>
-            </div>
-            <div v-if="expandedPresets.has(p.id)" class="flex flex-col gap-2">
-              <div class="flex items-center gap-1.5">
-                <Input v-model="p.name" class="min-w-0 flex-1" :placeholder="t('preset_name_e_g_anime_prompt_refinement')" />
-                <PluginSelect v-model="p.preset_id" :is-dark="isDark" class="w-[84px] shrink-0"
-                  :aria-label="t('preset_mode')" :options="MODE_KEYS.map(value => ({ value, label: MODE_LABELS[value] }))" />
-              </div>
-              <label class="flex flex-col gap-1 text-muted-foreground">
-                {{ t('system_prompt') }}
-                <Textarea v-model="p.system_prompt" :rows="3" auto-resize class="font-mono text-[11.5px]"
-                  :placeholder="t('optional_system_prompt')" />
-              </label>
-              <label class="flex flex-col gap-1 text-muted-foreground">
-                {{ t('user_prompt') }}
-                <Textarea v-model="p.instruction" :rows="2" auto-resize class="font-mono text-[11.5px]"
-                  :placeholder="t('user_prompt_template_placeholder')" />
-              </label>
-            </div>
-          </div>
+        <TabsContent value="presets" class="flex-1 min-h-0 flex flex-col">
+          <PresetSettings
+            v-model="draftCustomPresets"
+            :open="open"
+            :is-dark="isDark"
+            @flush-save="flushAutoSave"
+          />
         </TabsContent>
       </div>
     </Tabs>

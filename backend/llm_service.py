@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .asset_service import AssetService, decode_data_uri_bytes
-from .llm_providers import providers, supports_effort
+from .llm_providers import BUILTIN_CLI_TYPES, providers, supports_effort
 from .providers import LLMError, connection_for, create_provider
 from .prompt_template import PLACEHOLDER, render_prompt
 from .storage import LLM_MODES, LEGACY_PRESET_ALIASES, ConfigStore
@@ -22,7 +22,11 @@ class LLMService:
         self, base_url: str | None = None, api_key: str | None = None, provider_id: str = "legacy"
     ) -> dict[str, Any]:
         llm = self.config_store.load_config().get("llm", {})
-        row = next((p for p in providers(llm) if p["id"] == provider_id), {"id": provider_id})
+        fallback_type = BUILTIN_CLI_TYPES.get(provider_id, "openai")
+        row = next(
+            (p for p in providers(llm) if p["id"] == provider_id),
+            {"id": provider_id, "type": fallback_type},
+        )
         provider = create_provider(row, self.config_store.load_secrets(), base_url, api_key)
         return await provider.list_models()
 

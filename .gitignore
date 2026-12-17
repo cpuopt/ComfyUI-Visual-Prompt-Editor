@@ -185,6 +185,16 @@ web_src/node_modules/
 web_src/coverage/
 design-demos/
 
+# Local scratch review / backup markdown artifacts
+/comprehension_report.md
+/concepts_brief.before-*.md
+/critic_report.md
+/design_draft.md
+/goldfish_review_report.md
+/implementation_readiness_report.md
+/intermediate_zoom_out_report.md
+/zoom_out_report.md
+
 # Keep prebuilt ComfyUI frontend bundle tracked for zero-build installation
 !web/dist/
 !web/dist/**

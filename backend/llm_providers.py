@@ -5,6 +5,7 @@ import re
 
 
 MANUAL_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+BUILTIN_CLI_TYPES = {"builtin_agy": "agy", "builtin_codex": "codex"}
 
 
 def effort_levels(item):
