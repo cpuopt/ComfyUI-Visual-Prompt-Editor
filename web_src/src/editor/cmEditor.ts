@@ -1,6 +1,16 @@
 import { t } from "@/i18n";
-import { history, redo, undo } from "@codemirror/commands";
 import {
+  deleteCharBackward,
+  deleteCharForward,
+  history,
+  isolateHistory,
+  redo,
+  redoDepth,
+  undo,
+  undoDepth,
+} from "@codemirror/commands";
+import {
+  Annotation,
   Compartment,
   EditorSelection,
   EditorState,
@@ -26,6 +36,7 @@ import {
   adjustWeight,
   expandSelectionRange,
   findActiveSpanAtPos,
+  normalizeTagKey,
   parsePromptCst,
   toggleInlineMute,
   unwrapWeightShell,
@@ -38,14 +49,16 @@ import {
   FavoriteItem,
   FavoritesConfig,
   PromptCst,
-  PromptSpan,
   TextRange,
 } from "../types";
 import {
   RankedFavoriteItem,
   rankFavoritesForAutocomplete,
 } from "../utils/favoritesSort";
-import { EditStateMachine } from "./stateMachine";
+import { CommitReason, CommitTracker } from "./stateMachine";
+
+export const commitReasonAnnotation = Annotation.define<CommitReason>();
+export const skipActiveRangeSyncAnnotation = Annotation.define<boolean>();
 
 export interface AlignedTagItem {
   text: string;
@@ -53,6 +66,7 @@ export interface AlignedTagItem {
   maxWidth: number;
   occupiedWidth: number;
   pending: boolean;
+  source?: "dict" | "api";
 }
 
 export interface InterleavedTranslationPlacement {
@@ -60,26 +74,191 @@ export interface InterleavedTranslationPlacement {
   translatedText: string;
   pending: boolean;
   alignedItems?: AlignedTagItem[];
+  sentenceText?: string;
+  sentencePending?: boolean;
   isFullBlock?: boolean;
   side?: 1 | -1;
 }
 
 let measureCanvasCtx: CanvasRenderingContext2D | null = null;
-function measureTransTextWidth(text: string): number {
+let measureCanvasFontSize = -1;
+function measureTransTextWidth(text: string, fontSize = 11.5): number {
   if (typeof document === "undefined") {
-    return text.length * 12;
+    return text.length * Math.max(8, fontSize);
   }
   if (!measureCanvasCtx) {
     const canvas = document.createElement("canvas");
     measureCanvasCtx = canvas.getContext("2d");
-    if (measureCanvasCtx) {
-      measureCanvasCtx.font = '11.5px "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
-    }
   }
   if (!measureCanvasCtx) {
-    return text.length * 12;
+    return text.length * Math.max(8, fontSize);
+  }
+  if (measureCanvasFontSize !== fontSize) {
+    measureCanvasCtx.font = `${fontSize}px "Inter", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif`;
+    measureCanvasFontSize = fontSize;
   }
   return measureCanvasCtx.measureText(text).width;
+}
+
+export function estimateMaxCols(
+  clientWidth: number,
+  gutterWidth: number,
+  charWidth: number
+): number {
+  const effectiveCharWidth = charWidth > 0 ? charWidth : 8.5;
+  const usable = Math.max(0, clientWidth - gutterWidth - 24);
+  return Math.max(40, Math.min(140, Math.floor(usable / effectiveCharWidth)));
+}
+
+export function computeDuplicateTagRanges(
+  cst: PromptCst,
+  activeRange: TextRange | null,
+  maxMatches = 100
+): TextRange[] {
+  if (!activeRange || activeRange.to <= activeRange.from) {
+    return [];
+  }
+  const activeSpan = cst.spans.find(
+    (s) => s.from === activeRange.from && s.to === activeRange.to
+  );
+  if (
+    !activeSpan ||
+    (activeSpan.kind !== "DICT_TAG" && activeSpan.kind !== "UNKNOWN_TAG")
+  ) {
+    return [];
+  }
+  const targetKey = normalizeTagKey(unwrapWeightShell(activeSpan.rawText).inner);
+  if (!targetKey) {
+    return [];
+  }
+  const matches: TextRange[] = [];
+  for (const span of cst.spans) {
+    if (matches.length >= maxMatches) break;
+    if (span.kind !== "DICT_TAG" && span.kind !== "UNKNOWN_TAG") continue;
+    if (span.from === activeRange.from && span.to === activeRange.to) continue;
+    const key = normalizeTagKey(unwrapWeightShell(span.rawText).inner);
+    if (key && key === targetKey) {
+      matches.push({ from: span.from, to: span.to });
+    }
+  }
+  return matches;
+}
+
+function joinSentenceTranslations(texts: string[]): string {
+  let out = "";
+  for (const raw of texts) {
+    const s = raw.trim();
+    if (!s) continue;
+    if (!out) {
+      out = s;
+    } else if (/[\u4e00-\u9fff。！？，；：]$/.test(out)) {
+      out += s;
+    } else {
+      out += ` ${s}`;
+    }
+  }
+  return out;
+}
+
+export function buildLineEndTranslations(
+  doc: EditorState["doc"],
+  entries: TranslatedSpanEntry[],
+  measureTagGroup?: (group: TranslatedSpanEntry[]) => AlignedTagItem[] | undefined,
+  splitVisualRows?: (tagSpans: TranslatedSpanEntry[]) => TranslatedSpanEntry[][]
+): InterleavedTranslationPlacement[] {
+  if (entries.length === 0) return [];
+  const docLen = doc.length;
+  const byLine = new Map<number, TranslatedSpanEntry[]>();
+  for (const entry of entries) {
+    if (entry.from > docLen || entry.to > docLen) continue;
+    const arr = byLine.get(entry.lineIndex);
+    if (arr) arr.push(entry);
+    else byLine.set(entry.lineIndex, [entry]);
+  }
+  const sortedLines = Array.from(byLine.entries()).sort((a, b) => a[0] - b[0]);
+  const placements: InterleavedTranslationPlacement[] = [];
+
+  for (const [lineIndex, spans] of sortedLines) {
+    const lineNum = lineIndex + 1;
+    if (lineNum < 1 || lineNum > doc.lines) continue;
+    const lineEnd = doc.line(lineNum).to;
+    const tagSpans = spans.filter((s) => s.kind !== "SENTENCE");
+    const sentenceSpans = spans.filter((s) => s.kind === "SENTENCE");
+
+    const sentenceText = joinSentenceTranslations(
+      sentenceSpans.map((s) => s.translatedText)
+    );
+    const sentencePending = sentenceSpans.some((s) => s.pending);
+
+    const visualRows =
+      tagSpans.length > 0 && splitVisualRows ? splitVisualRows(tagSpans) : [tagSpans];
+    const nonEmptyRows = visualRows.filter((row) => row.length > 0);
+
+    if (nonEmptyRows.length === 0) {
+      if (!sentenceText) continue;
+      placements.push({
+        pos: lineEnd,
+        side: 1,
+        translatedText: sentenceText,
+        pending: sentencePending,
+      });
+      continue;
+    }
+
+    for (let r = 0; r < nonEmptyRows.length; r++) {
+      const rowSpans = nonEmptyRows[r];
+      const isLastRow = r === nonEmptyRows.length - 1;
+      const tagText = rowSpans
+        .map((g) => g.translatedText.trim())
+        .filter(Boolean)
+        .join("，");
+      const tagPending = rowSpans.some((g) => g.pending);
+      if (!tagText && (!isLastRow || !sentenceText)) continue;
+
+      let anchorPos = lineEnd;
+      if (!isLastRow) {
+        const lastSpan = rowSpans[rowSpans.length - 1];
+        anchorPos = Math.min(lastSpan.to, lineEnd);
+        if (anchorPos < lineEnd && /[,，]/.test(doc.sliceString(anchorPos, anchorPos + 1))) {
+          anchorPos += 1;
+        }
+        // Keep trailing spaces after the comma on the upper visual row so the next visual row
+        // starts flush at column 0 without a leading space indent.
+        while (anchorPos < lineEnd && /[ \t]/.test(doc.sliceString(anchorPos, anchorPos + 1))) {
+          anchorPos += 1;
+        }
+      }
+
+      const alignedItems = tagText && measureTagGroup ? measureTagGroup(rowSpans) : undefined;
+      if (tagText && isLastRow && sentenceText) {
+        placements.push({
+          pos: anchorPos,
+          side: 1,
+          translatedText: tagText,
+          pending: tagPending,
+          alignedItems,
+          sentenceText,
+          sentencePending,
+        });
+      } else if (tagText) {
+        placements.push({
+          pos: anchorPos,
+          side: 1,
+          translatedText: tagText,
+          pending: tagPending,
+          alignedItems,
+        });
+      } else if (isLastRow && sentenceText) {
+        placements.push({
+          pos: lineEnd,
+          side: 1,
+          translatedText: sentenceText,
+          pending: sentencePending,
+        });
+      }
+    }
+  }
+  return placements;
 }
 
 class InterleavedTranslationWidget extends WidgetType {
@@ -87,7 +266,9 @@ class InterleavedTranslationWidget extends WidgetType {
     readonly text: string,
     readonly pending: boolean,
     readonly alignedItems?: AlignedTagItem[],
-    readonly isFullBlock = false
+    readonly isFullBlock = false,
+    readonly sentenceText?: string,
+    readonly sentencePending = false
   ) {
     super();
   }
@@ -97,14 +278,20 @@ class InterleavedTranslationWidget extends WidgetType {
       const lines = Math.max(1, this.text.split("\n").length);
       return lines * 20 + 24;
     }
-    return this.alignedItems && this.alignedItems.length > 0 ? 22 : 24;
+    const hasAligned = Boolean(this.alignedItems && this.alignedItems.length > 0);
+    if (hasAligned && this.sentenceText) {
+      return 22 + 24;
+    }
+    return hasAligned ? 22 : 24;
   }
 
   eq(other: InterleavedTranslationWidget): boolean {
     if (
       this.text !== other.text ||
       this.pending !== other.pending ||
-      this.isFullBlock !== other.isFullBlock
+      this.isFullBlock !== other.isFullBlock ||
+      this.sentenceText !== other.sentenceText ||
+      this.sentencePending !== other.sentencePending
     ) {
       return false;
     }
@@ -118,7 +305,8 @@ class InterleavedTranslationWidget extends WidgetType {
         a[i].left !== b[i].left ||
         a[i].maxWidth !== b[i].maxWidth ||
         a[i].occupiedWidth !== b[i].occupiedWidth ||
-        a[i].pending !== b[i].pending
+        a[i].pending !== b[i].pending ||
+        a[i].source !== b[i].source
       ) {
         return false;
       }
@@ -134,15 +322,22 @@ class InterleavedTranslationWidget extends WidgetType {
     outer.setAttribute("contenteditable", "false");
     outer.setAttribute("aria-readonly", "true");
 
-    if (this.alignedItems && this.alignedItems.length > 0) {
+    const hasAligned = Boolean(this.alignedItems && this.alignedItems.length > 0);
+    if (hasAligned && this.alignedItems) {
       const row = document.createElement("div");
       row.className = "vpe-cm-trans-aligned";
       let contentRightEdge = 0;
       for (const item of this.alignedItems) {
         const span = document.createElement("span");
+        const sourceClass =
+          item.source === "dict"
+            ? " is-dict-trans"
+            : item.source === "api"
+            ? " is-api-trans"
+            : "";
         span.className = item.pending
-          ? "vpe-cm-trans-tag is-pending"
-          : "vpe-cm-trans-tag";
+          ? `vpe-cm-trans-tag${sourceClass} is-pending`
+          : `vpe-cm-trans-tag${sourceClass}`;
         span.style.left = `${item.left}px`;
         span.style.maxWidth = `${item.maxWidth}px`;
         span.textContent = item.text;
@@ -152,38 +347,29 @@ class InterleavedTranslationWidget extends WidgetType {
       }
       row.style.width = `${Math.max(16, Math.ceil(contentRightEdge) + 4)}px`;
       outer.appendChild(row);
+
+      if (this.sentenceText) {
+        const sent = document.createElement("div");
+        sent.className = this.sentencePending
+          ? "vpe-cm-trans-line is-api-trans is-pending"
+          : "vpe-cm-trans-line is-api-trans";
+        sent.textContent = this.sentenceText;
+        outer.appendChild(sent);
+      }
       return outer;
     }
 
+    const combinedText = this.sentenceText
+      ? `${this.text}\n${this.sentenceText}`
+      : this.text;
     const inner = document.createElement("div");
-    inner.className = this.pending
-      ? "vpe-cm-trans-line is-pending"
-      : "vpe-cm-trans-line";
-    inner.textContent = this.text;
+    inner.className =
+      this.pending || this.sentencePending
+        ? "vpe-cm-trans-line is-api-trans is-pending"
+        : "vpe-cm-trans-line is-api-trans";
+    inner.textContent = combinedText;
     outer.appendChild(inner);
     return outer;
-  }
-
-  ignoreEvent(): boolean {
-    return true;
-  }
-}
-
-class TrailingBlankLineWidget extends WidgetType {
-  get estimatedHeight(): number {
-    return 26;
-  }
-
-  eq(): boolean {
-    return true;
-  }
-
-  toDOM(): HTMLElement {
-    const el = document.createElement("div");
-    el.className = "vpe-cm-trailing-blank";
-    el.setAttribute("contenteditable", "false");
-    el.setAttribute("aria-hidden", "true");
-    return el;
   }
 
   ignoreEvent(): boolean {
@@ -200,16 +386,6 @@ function buildBlankLineDecorations(state: EditorState): DecorationSet {
       decos.push(Decoration.line({ class: "vpe-cm-blank-line" }).range(line.from));
     }
   }
-  const lastLine = doc.line(doc.lines);
-  if (doc.length > 0 && lastLine.text.trim().length > 0) {
-    decos.push(
-      Decoration.widget({
-        widget: new TrailingBlankLineWidget(),
-        block: true,
-        side: 2,
-      }).range(doc.length)
-    );
-  }
   return Decoration.set(decos, true);
 }
 
@@ -224,13 +400,85 @@ const blankLineField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-const setActiveRangeEffect = StateEffect.define<TextRange | null>();
-const setMuteRangesEffect = StateEffect.define<TextRange[]>();
-type SourceRange = TextRange & { sentence: boolean };
-const setSourceRangesEffect = StateEffect.define<SourceRange[]>();
-const setInterleavedTranslationsEffect = StateEffect.define<InterleavedTranslationPlacement[]>();
+class HardBreakWidget extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
 
-const activeRangeField = StateField.define<TextRange | null>({
+  toDOM(): HTMLElement {
+    // Outer wrapper has zero left margin (uses padding-left instead) so `coordsAtPos(line.to, -1)`
+    // and `coordsAtPos(line.to, 1)` coincide with 0px gap — preventing a phantom mid-gap caret position.
+    const wrap = document.createElement("span");
+    wrap.className = "vpe-cm-hard-break";
+    wrap.setAttribute("contenteditable", "false");
+
+    const pill = document.createElement("span");
+    pill.className = "vpe-cm-hard-break-pill";
+    pill.setAttribute("role", "button");
+    pill.setAttribute("title", t("remove_hard_break_tooltip"));
+
+    const enterIcon = document.createElement("span");
+    enterIcon.className = "vpe-cm-hard-break-enter";
+    enterIcon.setAttribute("aria-hidden", "true");
+    enterIcon.textContent = "↵";
+
+    const removeIcon = document.createElement("span");
+    removeIcon.className = "vpe-cm-hard-break-remove";
+    removeIcon.setAttribute("aria-hidden", "true");
+    removeIcon.textContent = "×";
+
+    pill.appendChild(enterIcon);
+    pill.appendChild(removeIcon);
+    wrap.appendChild(pill);
+    return wrap;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+const hardBreakWidgetSingleton = new HardBreakWidget();
+
+function buildHardBreakDecorations(state: EditorState): DecorationSet {
+  const doc = state.doc;
+  if (doc.lines <= 1) {
+    return Decoration.none;
+  }
+  const decos = [];
+  for (let i = 1; i < doc.lines; i++) {
+    const line = doc.line(i);
+    decos.push(
+      Decoration.widget({
+        widget: hardBreakWidgetSingleton,
+        side: 1,
+      }).range(line.to)
+    );
+  }
+  return Decoration.set(decos, true);
+}
+
+export const hardBreakDecorationsField = StateField.define<DecorationSet>({
+  create: (state) => buildHardBreakDecorations(state),
+  update(decos, tr) {
+    if (!tr.docChanged) {
+      return decos;
+    }
+    return buildHardBreakDecorations(tr.state);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+export const setActiveRangeEffect = StateEffect.define<TextRange | null>();
+export const setDuplicateRangesEffect = StateEffect.define<TextRange[]>();
+const setMuteRangesEffect = StateEffect.define<TextRange[]>();
+type SourceRange = TextRange & { kind: "dict" | "unknown" | "sentence" };
+const setSourceRangesEffect = StateEffect.define<SourceRange[]>();
+export const setInterleavedTranslationsEffect = StateEffect.define<
+  InterleavedTranslationPlacement[]
+>();
+
+export const activeRangeField = StateField.define<TextRange | null>({
   create: () => null,
   update(value, tr) {
     for (const effect of tr.effects) {
@@ -243,6 +491,26 @@ const activeRangeField = StateField.define<TextRange | null>({
         from: tr.changes.mapPos(value.from, 1),
         to: tr.changes.mapPos(value.to, -1),
       };
+    }
+    return value;
+  },
+});
+
+export const duplicateRangesField = StateField.define<TextRange[]>({
+  create: () => [],
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setDuplicateRangesEffect)) {
+        return effect.value;
+      }
+    }
+    if (tr.docChanged && value.length > 0) {
+      return value
+        .map((r) => ({
+          from: tr.changes.mapPos(r.from, 1),
+          to: tr.changes.mapPos(r.to, -1),
+        }))
+        .filter((r) => r.to > r.from);
     }
     return value;
   },
@@ -276,7 +544,7 @@ const sourceRangesField = StateField.define<SourceRange[]>({
     }
     if (tr.docChanged) {
       return value.map((r) => ({
-        sentence: r.sentence,
+        kind: r.kind,
         from: tr.changes.mapPos(r.from, 1),
         to: tr.changes.mapPos(r.to, -1),
       }));
@@ -285,13 +553,14 @@ const sourceRangesField = StateField.define<SourceRange[]>({
   },
 });
 
-const decorationsField = StateField.define<DecorationSet>({
+export const decorationsField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(decos, tr) {
     let shouldRebuild = false;
     for (const effect of tr.effects) {
       if (
         effect.is(setActiveRangeEffect) ||
+        effect.is(setDuplicateRangesEffect) ||
         effect.is(setMuteRangesEffect) ||
         effect.is(setSourceRangesEffect)
       ) {
@@ -312,63 +581,35 @@ const decorationsField = StateField.define<DecorationSet>({
     const sourceRanges = tr.state.field(sourceRangesField, false) ?? [];
     for (const trRange of sourceRanges) {
       if (trRange.to > trRange.from && trRange.to <= docLen) {
+        const cls =
+          trRange.kind === "sentence"
+            ? "vpe-cm-sentence"
+            : trRange.kind === "unknown"
+            ? "vpe-cm-tag-nowrap vpe-cm-tag-unknown"
+            : "vpe-cm-tag-nowrap vpe-cm-tag-dict";
+        marks.push(Decoration.mark({ class: cls }).range(trRange.from, trRange.to));
+      }
+    }
+
+    const duplicateRanges = tr.state.field(duplicateRangesField, false) ?? [];
+    for (const dup of duplicateRanges) {
+      if (dup.to > dup.from && dup.to <= docLen) {
         marks.push(
-          Decoration.mark({ class: trRange.sentence ? "vpe-cm-sentence" : "vpe-cm-tag-nowrap" }).range(trRange.from, trRange.to)
+          Decoration.mark({ class: "vpe-cm-duplicate-tag" }).range(dup.from, dup.to)
         );
       }
     }
 
     const range = tr.state.field(activeRangeField, false);
     if (range && range.to > range.from && range.to <= docLen) {
-      // Never allow an active dashed editing box (`vpe-cm-active-inline`) to bleed across a real `\n`!
-      // And unless the user explicitly expanded to a multi-tag `TAG_BLOCK`, clamp an individual span's
-      // dashed box at any mid-line interleaved translation block widget so it never wraps around
-      // the next visual row's content.
       const doc = tr.state.doc;
       const headPos = Math.max(
         range.from,
         Math.min(tr.state.selection.main.head, range.to)
       );
       const headLine = doc.lineAt(headPos);
-      let clampedFrom = Math.max(range.from, headLine.from);
-      let clampedTo = Math.min(range.to, headLine.to);
-
-      const isExplicitExpandedTagBlock =
-        clampedTo > clampedFrom &&
-        /,|，/.test(doc.sliceString(clampedFrom, clampedTo)) &&
-        !/[.!?。！？]/.test(doc.sliceString(clampedFrom, clampedTo));
-
-      const interleaved = tr.state.field(interleavedTranslationsField, false);
-      if (
-        !isExplicitExpandedTagBlock &&
-        interleaved &&
-        interleaved !== Decoration.none &&
-        clampedTo > clampedFrom
-      ) {
-        interleaved.between(clampedFrom, clampedTo, (wPos, _wTo, value) => {
-          const widget = value.spec?.widget as InterleavedTranslationWidget | undefined;
-          if (widget?.isFullBlock) return;
-          if (wPos > clampedFrom && wPos < clampedTo) {
-            if (headPos <= wPos) {
-              clampedTo = Math.min(clampedTo, wPos);
-            } else {
-              clampedFrom = Math.max(clampedFrom, wPos);
-            }
-          }
-        });
-        while (
-          clampedTo > clampedFrom &&
-          /[,， \t]/.test(doc.sliceString(clampedTo - 1, clampedTo))
-        ) {
-          clampedTo -= 1;
-        }
-        while (
-          clampedFrom < clampedTo &&
-          /[,， \t]/.test(doc.sliceString(clampedFrom, clampedFrom + 1))
-        ) {
-          clampedFrom += 1;
-        }
-      }
+      const clampedFrom = Math.max(range.from, headLine.from);
+      const clampedTo = Math.min(range.to, headLine.to);
 
       if (clampedTo > clampedFrom) {
         marks.push(
@@ -389,7 +630,7 @@ const decorationsField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
-const interleavedTranslationsField = StateField.define<DecorationSet>({
+export const interleavedTranslationsField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(decos, tr) {
     for (const effect of tr.effects) {
@@ -408,7 +649,9 @@ const interleavedTranslationsField = StateField.define<DecorationSet>({
                 item.translatedText,
                 item.pending,
                 item.alignedItems,
-                Boolean(item.isFullBlock)
+                Boolean(item.isFullBlock),
+                item.sentenceText,
+                Boolean(item.sentencePending)
               ),
               block: true,
               side: item.isFullBlock ? 3 : (item.side ?? 1),
@@ -419,21 +662,13 @@ const interleavedTranslationsField = StateField.define<DecorationSet>({
       }
     }
     if (tr.docChanged && decos !== Decoration.none) {
-      // Keep non-full-block line-end / visual-line-break translation widgets anchored at the end
-      // of the upper line whenever text or a newline is inserted or deleted at their anchor position:
-      // - If `\n` (or `text + \n`) is inserted at `from`, place the widget right BEFORE `\n` (`side: 1`)
+      // Preserve real line-end translation anchors when inserting or deleting real `\n`:
+      // - Inserting `\n` at `line.to`: keep the upper line's widget BEFORE `\n` (`side: 1`)
       //   so the upper line's translation stays beneath the upper line instead of jumping below `\n`.
-      // - If text WITHOUT `\n` is inserted at `from` (e.g. typing a new tag after `green eyes,` right
-      //   at the interleaved visual-row break), map with `assoc = 1` so the widget moves to the END
-      //   of the newly inserted text (e.g. after `x, `) and the new tag stays on the upper line
-      //   instead of being pushed onto the next line below the widget!
-      // - If a trailing `\n` starting right at `from` is deleted (e.g. blur cleanup of temporary
-      //   trailing blank line `[N, N+1)`), keep the upper line's widget anchored at `fromB` instead
-      //   of letting `decos.map(tr.changes)` drop the `side: 1` point widget at the deletion boundary.
+      // - Deleting `\n` at a line boundary: keep anchor at `fromB` and deduplicate merged-line widgets.
       const preNewlineAnchors = new Map<number, number>();
-      const nonNewlineChangeEnds = new Map<number, number>();
       const deletedNewlineBoundaryAnchors = new Map<number, number>();
-      tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+      tr.changes.iterChanges((fromA, toA, fromB, _toB, inserted) => {
         if (inserted.length > 0) {
           const str = inserted.toString();
           const nlIdx = str.indexOf("\n");
@@ -441,11 +676,6 @@ const interleavedTranslationsField = StateField.define<DecorationSet>({
             preNewlineAnchors.set(toA, fromB + nlIdx);
             if (fromA !== toA) {
               preNewlineAnchors.set(fromA, fromB + nlIdx);
-            }
-          } else {
-            nonNewlineChangeEnds.set(fromA, toB);
-            if (toA !== fromA) {
-              nonNewlineChangeEnds.set(toA, toB);
             }
           }
         } else if (toA > fromA) {
@@ -455,50 +685,47 @@ const interleavedTranslationsField = StateField.define<DecorationSet>({
           }
         }
       });
-      if (
-        preNewlineAnchors.size > 0 ||
-        nonNewlineChangeEnds.size > 0 ||
-        deletedNewlineBoundaryAnchors.size > 0
-      ) {
+      if (preNewlineAnchors.size > 0 || deletedNewlineBoundaryAnchors.size > 0) {
         const rebuilt: Array<
           ReturnType<typeof Decoration.widget>["range"] extends (...a: never[]) => infer R
             ? R
             : never
         > = [];
+        const seenLineEnds = new Set<number>();
         decos.between(0, tr.startState.doc.length, (from, _to, value) => {
           const widget = value.spec?.widget as InterleavedTranslationWidget | undefined;
           const isFullBlock = Boolean(widget?.isFullBlock);
           const side = typeof value.spec?.side === "number" ? value.spec.side : 1;
           const targetBeforeNl = preNewlineAnchors.get(from);
           if (!isFullBlock && targetBeforeNl !== undefined && widget) {
-            rebuilt.push(
-              Decoration.widget({
-                widget,
-                block: true,
-                side: 1,
-              }).range(Math.max(0, Math.min(targetBeforeNl, tr.state.doc.length)))
-            );
-            return;
-          }
-          const targetAfterInsert = nonNewlineChangeEnds.get(from);
-          if (!isFullBlock && targetAfterInsert !== undefined) {
-            rebuilt.push(
-              value.range(Math.max(0, Math.min(targetAfterInsert, tr.state.doc.length)))
-            );
+            const clamped = Math.max(0, Math.min(targetBeforeNl, tr.state.doc.length));
+            const lineNum = tr.state.doc.lineAt(clamped).number;
+            if (!seenLineEnds.has(lineNum)) {
+              seenLineEnds.add(lineNum);
+              rebuilt.push(
+                Decoration.widget({ widget, block: true, side: 1 }).range(clamped)
+              );
+            }
             return;
           }
           const targetAfterDeletedNl = deletedNewlineBoundaryAnchors.get(from);
           if (!isFullBlock && targetAfterDeletedNl !== undefined && widget) {
-            rebuilt.push(
-              Decoration.widget({
-                widget,
-                block: true,
-                side: 1,
-              }).range(Math.max(0, Math.min(targetAfterDeletedNl, tr.state.doc.length)))
-            );
+            const clamped = Math.max(0, Math.min(targetAfterDeletedNl, tr.state.doc.length));
+            const line = tr.state.doc.lineAt(clamped);
+            if (!seenLineEnds.has(line.number)) {
+              seenLineEnds.add(line.number);
+              rebuilt.push(
+                Decoration.widget({ widget, block: true, side: 1 }).range(line.to)
+              );
+            }
             return;
           }
           const mappedPos = tr.changes.mapPos(from, side >= 0 ? 1 : -1);
+          if (!isFullBlock) {
+            const lineNum = tr.state.doc.lineAt(mappedPos).number;
+            if (seenLineEnds.has(lineNum)) return;
+            seenLineEnds.add(lineNum);
+          }
           rebuilt.push(value.range(mappedPos));
         });
         return Decoration.set(rebuilt, true);
@@ -540,11 +767,14 @@ function normalizeAppearance(
     highlight_active_line_gutter:
       raw?.highlight_active_line_gutter ?? DEFAULT_EDITOR_APPEARANCE.highlight_active_line_gutter,
     show_line_numbers: raw?.show_line_numbers ?? DEFAULT_EDITOR_APPEARANCE.show_line_numbers,
-    word_wrap: raw?.word_wrap ?? DEFAULT_EDITOR_APPEARANCE.word_wrap,
     bracket_matching: raw?.bracket_matching ?? DEFAULT_EDITOR_APPEARANCE.bracket_matching,
     highlight_selection_matches:
       raw?.highlight_selection_matches ?? DEFAULT_EDITOR_APPEARANCE.highlight_selection_matches,
     vscode_chrome_style: raw?.vscode_chrome_style ?? DEFAULT_EDITOR_APPEARANCE.vscode_chrome_style,
+    trans_tag_font_size:
+      raw?.trans_tag_font_size ?? DEFAULT_EDITOR_APPEARANCE.trans_tag_font_size,
+    active_inline_border_style:
+      raw?.active_inline_border_style ?? DEFAULT_EDITOR_APPEARANCE.active_inline_border_style,
   };
 }
 
@@ -665,102 +895,11 @@ const selectionMatchPlugin = ViewPlugin.fromClass(
   { decorations: (v) => v.decorations }
 );
 
-const activeLineSlicesPlugin = ViewPlugin.fromClass(
-  class {
-    private activeEls = new Set<HTMLElement>();
-    private rafId: number | null = null;
-    private destroyed = false;
-
-    constructor(private view: EditorView) {
-      this.scheduleSync();
-    }
-
-    update(update: ViewUpdate) {
-      const interleavedChanged = update.transactions.some((tr) =>
-        tr.effects.some((e) => e.is(setInterleavedTranslationsEffect))
-      );
-      if (
-        update.selectionSet ||
-        update.docChanged ||
-        update.viewportChanged ||
-        update.focusChanged ||
-        update.geometryChanged ||
-        interleavedChanged
-      ) {
-        this.scheduleSync();
-      }
-    }
-
-    private scheduleSync() {
-      if (this.rafId !== null) return;
-      this.rafId = window.requestAnimationFrame(() => {
-        this.rafId = null;
-        if (!this.destroyed) {
-          this.sync();
-        }
-      });
-    }
-
-    private sync() {
-      const nextEls = new Set<HTMLElement>();
-      if (this.view.hasFocus) {
-        const doc = this.view.state.doc;
-        const activeLineFroms = new Set<number>();
-        for (const range of this.view.state.selection.ranges) {
-          activeLineFroms.add(doc.lineAt(range.head).from);
-        }
-
-        if (activeLineFroms.size > 0) {
-          const children = this.view.contentDOM.children;
-          for (let i = 0; i < children.length; i++) {
-            const child = children[i];
-            if (!(child instanceof HTMLElement) || !child.classList.contains("cm-line")) {
-              continue;
-            }
-            try {
-              const pos = this.view.posAtDOM(child, 0);
-              if (pos >= 0 && pos <= doc.length && activeLineFroms.has(doc.lineAt(pos).from)) {
-                nextEls.add(child);
-              }
-            } catch {
-              // ignore unmapped DOM nodes
-            }
-          }
-        }
-      }
-
-      for (const el of this.activeEls) {
-        if (!nextEls.has(el)) {
-          el.classList.remove("vpe-cm-active-line-slice");
-        }
-      }
-      for (const el of nextEls) {
-        if (!el.classList.contains("vpe-cm-active-line-slice")) {
-          el.classList.add("vpe-cm-active-line-slice");
-        }
-      }
-      this.activeEls = nextEls;
-    }
-
-    destroy() {
-      this.destroyed = true;
-      if (this.rafId !== null) {
-        window.cancelAnimationFrame(this.rafId);
-        this.rafId = null;
-      }
-      for (const el of this.activeEls) {
-        el.classList.remove("vpe-cm-active-line-slice");
-      }
-      this.activeEls.clear();
-    }
-  }
-);
-
 export interface CmEditorOptions {
   parent: HTMLElement;
   initialText: string;
   api: VpeApiClient;
-  fsm: EditStateMachine;
+  commitTracker: CommitTracker;
   dictKeys: Set<string>;
   appearance?: Partial<EditorAppearanceConfig>;
   getReplaceUnderscore: () => boolean;
@@ -770,6 +909,8 @@ export interface CmEditorOptions {
   onFavoriteUsed?: (item: FavoriteItem) => void;
   isInternalToolbarElement: (el: EventTarget | null) => boolean;
   onCstChange?: (cst: PromptCst) => void;
+  onDocChange?: (text: string) => void;
+  onHistoryChange?: (canUndo: boolean, canRedo: boolean) => void;
   onActiveSelectionChange?: (info: ActiveSelectionInfo | null) => void;
   onAutocompleteChange?: (state: AutocompleteState) => void;
   onLayoutChange?: () => void;
@@ -779,20 +920,22 @@ export class VisualPromptCmEditor {
   readonly view: EditorView;
   private dictKeys: Set<string>;
   private lastCst: PromptCst;
-  private suppressDocEvent = false;
+  private readOnly = false;
+  private selectionStack: TextRange[] = [];
   private interleavedEntries: TranslatedSpanEntry[] = [];
   private lastInterleavedSignature = "";
+  private measuredLines = new Set<number>();
   private lastOuterWidth = 0;
   private resizeObserver: ResizeObserver | null = null;
   private refineTimer: number | null = null;
   private resizeTimer: number | null = null;
+  private undoCommitTimer: number | null = null;
+  private viewportMeasurePending = false;
   private acTimer: number | null = null;
   private acAbort: AbortController | null = null;
   private acSeq = 0;
   private lastInputWasBareComma = false;
   private lastCommaPos = -1;
-  private tempNewlinePos: number | null = null;
-  private tempNewlineRestoreSpace = false;
   private acState: AutocompleteState = {
     open: false,
     mode: "dict",
@@ -807,17 +950,12 @@ export class VisualPromptCmEditor {
     anchorBottom: 0,
   };
   private readonly onEditorMouseDownCapture: (event: MouseEvent) => void;
-  private replayingMouseClick = false;
-  private cancelMouseGesture: (() => void) | null = null;
-  private readonly onScrollerMouseMove: (event: MouseEvent) => void;
-  private readonly onScrollerMouseLeave: () => void;
-  private tailHoverEl: HTMLDivElement | null = null;
   private readonly activeLineComp = new Compartment();
   private readonly activeLineGutterComp = new Compartment();
   private readonly lineNumbersComp = new Compartment();
-  private readonly wordWrapComp = new Compartment();
   private readonly bracketMatchComp = new Compartment();
   private readonly selectionMatchComp = new Compartment();
+  private readonly readOnlyComp = new Compartment();
   private appearance: EditorAppearanceConfig;
 
   constructor(private opts: CmEditorOptions) {
@@ -825,6 +963,7 @@ export class VisualPromptCmEditor {
     this.lastCst = parsePromptCst(opts.initialText, this.dictKeys);
     this.appearance = normalizeAppearance(opts.appearance);
     opts.parent.classList.toggle("vpe-vscode-chrome", this.appearance.vscode_chrome_style);
+    opts.parent.dataset.activeBorder = this.appearance.active_inline_border_style ?? "none";
 
     const customKeymap = keymap.of([
       {
@@ -869,6 +1008,7 @@ export class VisualPromptCmEditor {
       {
         key: "Ctrl-Space",
         run: () => {
+          if (this.readOnly) return true;
           this.scheduleAutocompleteQuery(true);
           return true;
         },
@@ -885,36 +1025,6 @@ export class VisualPromptCmEditor {
         run: () => {
           this.shrinkSelection();
           return true;
-        },
-      },
-      {
-        key: "Delete",
-        run: (view) => {
-          const sel = view.state.selection.main;
-          if (sel.from !== sel.to) {
-            return false;
-          }
-          const pos = sel.head;
-          const doc = view.state.doc;
-          // Prevent Delete at the end of a non-empty real line from eating `\n` and pulling
-          // the next line into the current line.
-          const curLine = doc.lineAt(pos);
-          if (pos === curLine.to && pos < doc.length && curLine.text.trim().length > 0) {
-            return true;
-          }
-          const active = opts.fsm.getActiveRange();
-          if (!active || active.to <= active.from) {
-            return false;
-          }
-          if (pos >= active.to && pos < doc.length) {
-            const ahead = doc.sliceString(pos, Math.min(doc.length, pos + 4));
-            // Prevent Delete from eating the delimiter (`,` / `，` / `\n`) at the end of the active
-            // editing range and accidentally merging the next tag or sentence into it.
-            if (/^[ \t]*(?:[,，]|\n)/.test(ahead)) {
-              return true;
-            }
-          }
-          return false;
         },
       },
       {
@@ -941,32 +1051,24 @@ export class VisualPromptCmEditor {
         },
       },
       {
+        key: "Backspace",
+        run: (view) => (this.readOnly ? true : deleteCharBackward(view)),
+      },
+      {
+        key: "Delete",
+        run: (view) => (this.readOnly ? true : deleteCharForward(view)),
+      },
+      {
         key: "Mod-z",
-        run: (view) => {
-          if (opts.fsm.getMode() === "RANGE_EDITING") {
-            return undo(view);
-          }
-          const prev = opts.fsm.undoDocument();
-          if (prev !== null) {
-            this.replaceDocSilently(prev);
-            return true;
-          }
-          return false;
-        },
+        run: () => this.undo(),
       },
       {
         key: "Mod-y",
-        run: (view) => {
-          if (opts.fsm.getMode() === "RANGE_EDITING") {
-            return redo(view);
-          }
-          const next = opts.fsm.redoDocument();
-          if (next !== null) {
-            this.replaceDocSilently(next);
-            return true;
-          }
-          return false;
-        },
+        run: () => this.redo(),
+      },
+      {
+        key: "Mod-Shift-z",
+        run: () => this.redo(),
       },
     ]);
 
@@ -975,9 +1077,7 @@ export class VisualPromptCmEditor {
       extensions: [
         this.lineNumbersComp.of(this.appearance.show_line_numbers ? lineNumbers() : []),
         this.activeLineComp.of(
-          this.appearance.highlight_active_line
-            ? [highlightActiveLine(), activeLineSlicesPlugin]
-            : []
+          this.appearance.highlight_active_line ? highlightActiveLine() : []
         ),
         this.activeLineGutterComp.of(
           this.appearance.highlight_active_line_gutter ? highlightActiveLineGutter() : []
@@ -986,9 +1086,13 @@ export class VisualPromptCmEditor {
         this.selectionMatchComp.of(
           this.appearance.highlight_selection_matches ? selectionMatchPlugin : []
         ),
+        this.readOnlyComp.of(EditorState.readOnly.of(false)),
+        EditorView.lineWrapping,
         history(),
+        hardBreakDecorationsField,
         drawSelection({ cursorBlinkRate: 900 }),
         activeRangeField,
+        duplicateRangesField,
         muteRangesField,
         sourceRangesField,
         blankLineField,
@@ -1012,17 +1116,15 @@ export class VisualPromptCmEditor {
             return tr;
           }
 
-          const prevDocStr = tr.startState.doc.toString();
-
-          // Hard guard: if the selection before typing was collapsed (`empty`) and the browser's
-          // contenteditable / IME `beforeinput` accidentally included a real `\n` in `[replaceFrom, replaceTo]`
-          // (which eats the real newline and makes the next real line's line number vanish!),
-          // NEVER allow typing a normal character to delete `\n`! Clamp `replaceTo` before `\n`.
+          // IME newline guard: when selection before typing was collapsed (`empty`) and browser
+          // contenteditable / CJK IME `beforeinput` accidentally spans across a real `\n`,
+          // clamp `replaceTo` before `\n` so normal character input never swallows a real line break.
           if (
             tr.startState.selection.main.empty &&
             replaceTo > replaceFrom &&
             !/[\n\r]/.test(insertText)
           ) {
+            const prevDocStr = tr.startState.doc.toString();
             const deletedSlice = prevDocStr.slice(replaceFrom, replaceTo);
             const nlRel = deletedSlice.indexOf("\n");
             if (nlRel !== -1) {
@@ -1039,188 +1141,30 @@ export class VisualPromptCmEditor {
             }
           }
 
-          if (
-            replaceFrom !== replaceTo ||
-            replaceFrom <= 0 ||
-            /[\n\r,，]/.test(insertText) ||
-            !insertText.trim()
-          ) {
-            return tr;
-          }
-          const insertFrom = replaceFrom;
-          const lineStartIdx = prevDocStr.lastIndexOf("\n", insertFrom - 1) + 1;
-          const lineEndRaw = prevDocStr.indexOf("\n", insertFrom);
-          const lineEndIdx = lineEndRaw === -1 ? prevDocStr.length : lineEndRaw;
-
-          // Strictly restrict `nextSent` to the SAME real logical line (`s.to <= lineEndIdx`)!
-          const nextSent = this.lastCst.spans.find((s) => {
-            if (s.kind !== "SENTENCE") return false;
-            if (s.from < insertFrom || s.to > lineEndIdx) return false;
-            const gap = prevDocStr.slice(insertFrom, s.from);
-            return /^[ \t]*$/.test(gap);
-          });
-
-          const beforeOnLine = prevDocStr.slice(lineStartIdx, insertFrom);
-          const afterComma = /[,，][ \t]*$/.test(beforeOnLine);
-
-          // Case A: Typing after a tag comma right before a same-logical-line SENTENCE -> split with `\n`
-          if (nextSent && afterComma) {
-            const shouldSpace = this.opts.getAutoSpaceAfterComma?.() ?? true;
-            const prefix = /[,，]$/.test(beforeOnLine) && shouldSpace ? " " : "";
-            return {
-              changes: {
-                from: insertFrom,
-                to: nextSent.from,
-                insert: `${prefix}${insertText}\n`,
-              },
-              selection: EditorSelection.cursor(
-                insertFrom + prefix.length + insertText.length,
-                1
-              ),
-              userEvent: tr.annotation(Transaction.userEvent),
-            };
-          }
-
-          // Case B: Typing at the exact visual-row break (`insertFrom < lineEndIdx`, NEVER at a real `\n`!)
-          // where an upper visual row had NO trailing comma and sits right before an interleaved
-          // visual-row break widget or same-line SENTENCE -> insert leading `, ` and trailing separator
-          // ONCE on the first character, then restore normal `assoc: 1` so subsequent characters
-          // (`a` -> `ab` -> `abs`) append normally without EVER inserting `, ` inside `ab, s`!
-          const startSel = tr.startState.selection.main;
-          if (
-            !afterComma &&
-            insertFrom < lineEndIdx &&
-            startSel.empty &&
-            startSel.assoc < 0 &&
-            beforeOnLine.trim().length > 0
-          ) {
-            const startInterleaved = tr.startState.field(interleavedTranslationsField, false);
-            let atMidLineInterleavedBreak = false;
-            if (startInterleaved && startInterleaved !== Decoration.none) {
-              startInterleaved.between(insertFrom, insertFrom, (wFrom, _wTo, value) => {
-                const w = value.spec?.widget as InterleavedTranslationWidget | undefined;
-                const wSide = typeof value.spec?.side === "number" ? value.spec.side : 1;
-                // Only mid-line soft-wrap widgets have `side < 0`; real line-end widgets have `side: 1`!
-                if (!w?.isFullBlock && wSide < 0 && wFrom === insertFrom) {
-                  atMidLineInterleavedBreak = true;
-                }
-              });
-            }
-            if (atMidLineInterleavedBreak || nextSent) {
-              const shouldSpace = this.opts.getAutoSpaceAfterComma?.() ?? true;
-              const leadSep = shouldSpace ? ", " : ",";
-              if (nextSent) {
-                return {
-                  changes: {
-                    from: insertFrom,
-                    to: nextSent.from,
-                    insert: `${leadSep}${insertText}\n`,
-                  },
-                  selection: EditorSelection.cursor(
-                    insertFrom + leadSep.length + insertText.length,
-                    1
-                  ),
-                  userEvent: tr.annotation(Transaction.userEvent),
-                };
-              }
-              const trailSep = shouldSpace ? ", " : ",";
-              return {
-                changes: {
-                  from: insertFrom,
-                  to: insertFrom,
-                  insert: `${leadSep}${insertText}${trailSep}`,
-                },
-                selection: EditorSelection.cursor(
-                  insertFrom + leadSep.length + insertText.length,
-                  1
-                ),
-                userEvent: tr.annotation(Transaction.userEvent),
-              };
-            }
-          }
-
-          // Case C: Typing after a tag comma right before ANY existing next tag on the SAME real line
-          // (`insertFrom < lineEndIdx`, outside natural-language SENTENCE spans) -> auto-insert trailing
-          // `, ` delimiter ONCE so typing a new tag after a comma never merges into the following tag,
-          // and place caret with normal `assoc: 1` before the new `, ` so subsequent keys (`b`, `s`)
-          // just type `abs, `!
-          const enclosingSentence = this.lastCst.spans.find(
-            (s) => s.kind === "SENTENCE" && insertFrom > s.from && insertFrom <= s.to
-          );
-          const editingTagStart = this.opts.fsm.getActiveRange()?.from === insertFrom;
-          if (afterComma && insertFrom < lineEndIdx && !enclosingSentence && !editingTagStart) {
-            const nextNonSpaceMatch = prevDocStr
-              .slice(insertFrom, lineEndIdx)
-              .match(/^[ \t]*([^\s,，])/);
-            if (nextNonSpaceMatch) {
-              const gapLen = nextNonSpaceMatch[0].length - 1;
-              const nextTokenStart = insertFrom + gapLen;
-              const shouldSpace = this.opts.getAutoSpaceAfterComma?.() ?? true;
-              const prefix = /[,，]$/.test(beforeOnLine) && shouldSpace ? " " : "";
-              const sep = shouldSpace ? ", " : ",";
-              return {
-                changes: {
-                  from: insertFrom,
-                  to: nextTokenStart,
-                  insert: `${prefix}${insertText}${sep}`,
-                },
-                selection: EditorSelection.cursor(
-                  insertFrom + prefix.length + insertText.length,
-                  1
-                ),
-                userEvent: tr.annotation(Transaction.userEvent),
-              };
-            }
-          }
-
           return tr;
         }),
         customKeymap,
-        this.wordWrapComp.of(this.appearance.word_wrap ? EditorView.lineWrapping : []),
         EditorView.domEventHandlers({
           compositionstart: () => {
-            opts.fsm.setComposing(true);
+            opts.commitTracker.setComposing(true);
             return false;
           },
           compositionend: () => {
-            opts.fsm.setComposing(false);
+            opts.commitTracker.setComposing(false);
             return false;
           },
           focus: () => {
             this.lastInputWasBareComma = false;
             this.lastCommaPos = -1;
-            if (this.tailHoverEl) {
-              this.tailHoverEl.style.opacity = "0";
-            }
+            const currentActive = this.getActiveRange();
             const selMain = this.view.state.selection.main;
-            const headPos = selMain.head;
-            const docStr = this.view.state.doc.toString();
-            const lineStart = docStr.lastIndexOf("\n", Math.max(0, headPos - 1)) + 1;
-            const beforeCaret = docStr.slice(lineStart, headPos);
-            // A blank row tail may share its offset with the next tag's first letter.
-            // Ordinary text clicks can also have negative affinity at that letter.
-            const interleaved = this.view.state.field(interleavedTranslationsField, false);
-            let atMidLineInterleavedBreak = false;
-            if (selMain.assoc < 0 && interleaved && interleaved !== Decoration.none) {
-              interleaved.between(headPos, headPos, (wFrom, _wTo, value) => {
-                const w = value.spec?.widget as InterleavedTranslationWidget | undefined;
-                const wSide = typeof value.spec?.side === "number" ? value.spec.side : 1;
-                if (!w?.isFullBlock && wSide < 0 && wFrom === headPos) {
-                  atMidLineInterleavedBreak = true;
-                }
-              });
-            }
-            if (
-              selMain.assoc < 0 &&
-              (atMidLineInterleavedBreak || (this.replayingMouseClick && /[,，][ \t]*$/.test(beforeCaret)))
-            ) {
-              this.lastCst = parsePromptCst(docStr, this.dictKeys);
-              this.opts.fsm.setActiveRange(null, true);
+            // If activeRange was explicitly cleared (e.g. after Tab completion) and caret is still at the same spot,
+            // only recompute when focusing fresh into a non-empty span.
+            if (currentActive === null && selMain.empty) {
               this.syncDecorations(null);
-              this.opts.onCstChange?.(this.lastCst);
               return false;
             }
-            this.refreshSpans(headPos);
+            this.refreshSpans(selMain.head);
             return false;
           },
           blur: (event) => {
@@ -1230,8 +1174,11 @@ export class VisualPromptCmEditor {
             if (!isToolbar && !isInsideHost) {
               this.closeAutocomplete();
               this.maybeInsertSpaceAfterBareComma();
-              this.cleanupUnusedTrailingNewline();
-              opts.fsm.onBlur(false);
+              opts.commitTracker.commitIfDirty(
+                this.view.state.doc.toString(),
+                this.lastCst,
+                "blur"
+              );
               this.clearActiveSelection();
             }
             return false;
@@ -1239,18 +1186,33 @@ export class VisualPromptCmEditor {
         }),
         EditorView.updateListener.of((update) => {
           if (update.geometryChanged) {
+            this.syncViewportWidthVar();
             opts.onLayoutChange?.();
             if (this.acState.open) {
               this.refreshAutocompleteAnchor();
             }
           }
-          if (this.suppressDocEvent) {
-            return;
+
+          if (update.viewportChanged && this.interleavedEntries.length > 0) {
+            this.scheduleViewportMeasurement();
           }
+
+          const hasHistoryChange =
+            update.docChanged ||
+            update.transactions.some(
+              (tr) => tr.isUserEvent("undo") || tr.isUserEvent("redo")
+            );
+          if (hasHistoryChange) {
+            this.emitHistoryState(update.state);
+          }
+
           const pos = update.state.selection.main.head;
+          const skipSync = update.transactions.some((tr) =>
+            Boolean(tr.annotation(skipActiveRangeSyncAnnotation))
+          );
+
           if (update.docChanged) {
-            this.tempNewlinePos = null;
-            this.tempNewlineRestoreSpace = false;
+            this.measuredLines.clear();
             // Detect whether this edit was purely inserting a single bare comma (`,` or `，`)
             let changeCount = 0;
             let bareComma = false;
@@ -1261,7 +1223,8 @@ export class VisualPromptCmEditor {
               }
             });
 
-            if (changeCount === 1 && bareComma) {
+            const isUserInput = update.transactions.some((tr) => tr.isUserEvent("input"));
+            if (isUserInput && changeCount === 1 && bareComma) {
               this.lastInputWasBareComma = true;
               this.lastCommaPos = pos;
             } else {
@@ -1269,50 +1232,84 @@ export class VisualPromptCmEditor {
               this.lastCommaPos = -1;
             }
 
-            // If this edit inserted a trailing `,` / `, ` delimiter after the caret (e.g. Case B
-            // auto-isolating a newly typed tag before the next tag on the same logical line),
-            // flag `lastInputWasBareComma` ONLY when no trailing space was included; here `sep`
-            // already handled spacing.
             const text = update.state.doc.toString();
             this.lastCst = parsePromptCst(text, this.dictKeys);
-            const span = findActiveSpanAtPos(this.lastCst, pos);
-            const range = span ? { from: span.from, to: span.to } : null;
-            opts.fsm.onTextInput(text, range);
-            this.syncDecorations(range);
+            opts.onDocChange?.(text);
             opts.onCstChange?.(this.lastCst);
-            this.scheduleAutocompleteQuery(false);
-          } else if (update.selectionSet) {
-            if (
-              this.tempNewlinePos !== null &&
-              pos !== this.tempNewlinePos &&
-              pos !== this.tempNewlinePos + 1
-            ) {
-              this.cleanupUnusedTrailingNewline();
+
+            const isUndo = update.transactions.some((tr) => tr.isUserEvent("undo"));
+            const isRedo = update.transactions.some((tr) => tr.isUserEvent("redo"));
+            const commitReason = update.transactions
+              .map((tr) => tr.annotation(commitReasonAnnotation))
+              .find((r): r is CommitReason => Boolean(r));
+            const addedToHistory = !update.transactions.every(
+              (tr) => tr.annotation(Transaction.addToHistory) === false
+            );
+
+            if (skipSync) {
+              this.selectionStack = [];
+              this.syncDecorations(null);
+            } else {
+              const span = findActiveSpanAtPos(this.lastCst, pos);
+              const range = span ? { from: span.from, to: span.to } : null;
+              this.selectionStack = range ? [range] : [];
+              this.syncDecorations(range);
             }
+
+            if (commitReason) {
+              if (this.undoCommitTimer !== null) {
+                window.clearTimeout(this.undoCommitTimer);
+                this.undoCommitTimer = null;
+              }
+              opts.commitTracker.commitIfDirty(text, this.lastCst, commitReason);
+            } else if (isUndo || isRedo) {
+              const reason: CommitReason = isUndo ? "undo" : "redo";
+              if (this.undoCommitTimer !== null) {
+                window.clearTimeout(this.undoCommitTimer);
+              }
+              this.undoCommitTimer = window.setTimeout(() => {
+                this.undoCommitTimer = null;
+                opts.commitTracker.commitIfDirty(
+                  this.view.state.doc.toString(),
+                  this.lastCst,
+                  reason
+                );
+              }, 300);
+            } else if (isUserInput && addedToHistory) {
+              this.scheduleAutocompleteQuery(false);
+            }
+          } else if (update.selectionSet) {
             if (pos !== this.lastCommaPos) {
               this.lastInputWasBareComma = false;
               this.lastCommaPos = -1;
             }
-            const selMain = update.state.selection.main;
-            const interleaved = update.state.field(interleavedTranslationsField, false);
-            let atMidLineInterleavedBreak = false;
-            if (selMain.empty && selMain.assoc < 0 && interleaved && interleaved !== Decoration.none) {
-              interleaved.between(pos, pos, (wFrom, _wTo, value) => {
-                const w = value.spec?.widget as InterleavedTranslationWidget | undefined;
-                const wSide = typeof value.spec?.side === "number" ? value.spec.side : 1;
-                if (!w?.isFullBlock && wSide < 0 && wFrom === pos) {
-                  atMidLineInterleavedBreak = true;
-                }
-              });
+            if (!skipSync) {
+              const prevActive = update.startState.field(activeRangeField, false);
+              const selMain = update.state.selection.main;
+              const span = selMain.empty ? findActiveSpanAtPos(this.lastCst, pos) : null;
+              const nextRange = span ? { from: span.from, to: span.to } : null;
+
+              if (
+                prevActive &&
+                (pos < prevActive.from || pos > prevActive.to)
+              ) {
+                opts.commitTracker.commitIfDirty(
+                  update.state.doc.toString(),
+                  this.lastCst,
+                  "range_exit"
+                );
+              }
+
+              if (
+                !nextRange ||
+                !prevActive ||
+                nextRange.from !== prevActive.from ||
+                nextRange.to !== prevActive.to
+              ) {
+                this.selectionStack = nextRange ? [nextRange] : [];
+                this.syncDecorations(nextRange);
+              }
             }
-            const isVisualRowEndBeforeNextSpan =
-              selMain.empty &&
-              selMain.assoc < 0 &&
-              atMidLineInterleavedBreak;
-            const span = isVisualRowEndBeforeNextSpan ? null : findActiveSpanAtPos(this.lastCst, pos);
-            const range = span ? { from: span.from, to: span.to } : null;
-            opts.fsm.onCursorMove(pos, range);
-            this.syncDecorations(opts.fsm.getActiveRange());
             if (this.acState.open && (pos < this.acState.from || pos > this.acState.to)) {
               this.closeAutocomplete();
             }
@@ -1322,10 +1319,11 @@ export class VisualPromptCmEditor {
     });
 
     this.view = new EditorView({ state, parent: opts.parent });
+    this.syncViewportWidthVar();
     this.syncDecorations(null);
+    this.emitHistoryState(this.view.state);
 
     this.onEditorMouseDownCapture = (event: MouseEvent) => {
-      // Only intercept primary-button clicks when the editor already has content
       if (event.button !== 0 || this.view.state.doc.length === 0) {
         return;
       }
@@ -1333,511 +1331,195 @@ export class VisualPromptCmEditor {
       if (!target) {
         return;
       }
-      // Do not interfere with scrollbar interaction
-      const scrollRect = this.view.scrollDOM.getBoundingClientRect();
-      if (
-        event.clientX >= scrollRect.left + this.view.scrollDOM.clientWidth ||
-        event.clientY >= scrollRect.top + this.view.scrollDOM.clientHeight
-      ) {
+      // Allow native drag-select & copy on translation widgets without moving the editor caret.
+      // Only stopPropagation() — NEVER preventDefault(), so browser text selection works on both tags and sentences.
+      if (target.closest(".vpe-cm-trans-wrap")) {
+        event.stopPropagation();
         return;
       }
-      if (!this.replayingMouseClick && event.detail === 1 && !event.shiftKey) {
-        const pos = this.view.posAtCoords({ x: event.clientX, y: event.clientY }, false);
-        const coords = pos === null ? null : this.view.coordsAtPos(pos, -1);
-        const isBlank = target === this.view.contentDOM ||
-          target === this.view.scrollDOM || target === this.view.dom ||
-          Boolean(target.closest(".vpe-cm-trailing-blank, .vpe-cm-trans-wrap"));
-        // posAtCoords snaps to the nearest caret. The left half of a glyph can
-        // therefore be several pixels to its right without being blank space.
-        // Leave text presses to CodeMirror, including its native drag selection.
-        const line = target.closest(".cm-line");
-        let isLineTail = false;
-        if (line && !isBlank && coords && event.clientX > coords.right + 1) {
-          const range = document.createRange();
-          range.selectNodeContents(line);
-          const rowY = (coords.top + coords.bottom) / 2;
-          isLineTail = !Array.from(range.getClientRects()).some(rect =>
-            rect.top <= rowY && rowY <= rect.bottom && rect.right >= event.clientX - 1
-          );
-        }
-        if (isBlank || isLineTail) {
+      // Clicking on the hard-break pill (`↵` / `×`) removes that hard break;
+      // clicking in the padding gap or to the right of it places the caret BEFORE the badge.
+      if (event.detail === 1 && !event.shiftKey) {
+        const clickedPill = target.closest(".vpe-cm-hard-break-pill") as HTMLElement | null;
+        const lineEl = target.closest(".cm-line") as HTMLElement | null;
+        if (clickedPill && lineEl) {
           event.preventDefault();
           event.stopPropagation();
-          this.cancelMouseGesture?.();
-          const anchor = pos ?? this.view.state.doc.length;
-          let dragging = false;
-          const move = (moveEvent: MouseEvent) => {
-            if (!dragging && Math.hypot(
-              moveEvent.clientX - event.clientX,
-              moveEvent.clientY - event.clientY
-            ) < 4) return;
-            dragging = true;
-            moveEvent.preventDefault();
-            const head = this.view.posAtCoords({
-              x: moveEvent.clientX, y: moveEvent.clientY,
-            }, false);
-            if (head === null) return;
-            this.view.focus();
-            this.view.dispatch({ selection: { anchor, head } });
-          };
-          const cleanup = () => {
-            window.removeEventListener("mousemove", move, true);
-            window.removeEventListener("mouseup", up, true);
-            window.removeEventListener("blur", cleanup);
-            this.cancelMouseGesture = null;
-          };
-          const up = () => {
-            cleanup();
-            if (dragging) return;
-            this.replayingMouseClick = true;
-            try {
-              this.onEditorMouseDownCapture(event);
-            } finally {
-              this.replayingMouseClick = false;
+          if (!this.readOnly) {
+            const linePos = this.view.posAtDOM(lineEl);
+            const doc = this.view.state.doc;
+            const line = doc.lineAt(Math.max(0, Math.min(linePos, doc.length)));
+            if (line.number < doc.lines && line.to < doc.length) {
+              const nextLine = doc.line(line.number + 1);
+              const needsSpace =
+                line.text.trim().length > 0 &&
+                nextLine.text.trim().length > 0 &&
+                !/[ \t]$/.test(line.text) &&
+                !/^[ \t]/.test(nextLine.text);
+              const insert = needsSpace ? " " : "";
+              this.view.dispatch({
+                changes: { from: line.to, to: line.to + 1, insert },
+                selection: EditorSelection.cursor(line.to + insert.length, -1),
+                annotations: [
+                  isolateHistory.of("full"),
+                  commitReasonAnnotation.of("discrete_command"),
+                ],
+              });
+              this.view.focus();
             }
-          };
-          this.cancelMouseGesture = cleanup;
-          window.addEventListener("mousemove", move, true);
-          window.addEventListener("mouseup", up, true);
-          window.addEventListener("blur", cleanup);
+          }
           return;
         }
-      }
-      // Clicks on the virtual first trailing blank line below content:
-      // insert a trailing newline, place the caret on that blank line, and enter editing mode.
-      if (target.closest(".vpe-cm-trailing-blank")) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.maybeInsertSpaceAfterBareComma();
-        const endPos = this.view.state.doc.length;
-        this.suppressDocEvent = true;
-        try {
-          this.view.dispatch({
-            changes: { from: endPos, to: endPos, insert: "\n" },
-            selection: { anchor: endPos + 1 },
-          });
-          this.tempNewlinePos = endPos;
-          this.tempNewlineRestoreSpace = false;
-          this.lastCst = parsePromptCst(this.view.state.doc.toString(), this.dictKeys);
-          opts.fsm.onCursorMove(endPos + 1, null);
-          this.syncDecorations(null);
-        } finally {
-          this.suppressDocEvent = false;
-        }
-        this.view.focus();
-        return;
-      }
-      // Clicks on actual text lines (.cm-line):
-      // 1) If clicking the blank tail of ANY visual line that sits ABOVE a soft-wrapped continuation
-      //    (either another tag on the next visual line or a same-logical-line SENTENCE, visually
-      //    separated by an interleaved translation widget or soft wrap), place the caret BEFORE the
-      //    trailing spaces on the clicked upper visual line (never at the start of the next line's
-      //    first tag/sentence), and insert a real '\n' before a same-line SENTENCE or interleaved split.
-      // 2) Intercept triple-click to select only the active range.
-      if (target.closest(".cm-line")) {
-        if (event.detail === 1 && this.replayingMouseClick) {
-          const lineEl = target.closest(".cm-line") as HTMLElement;
-          const doc = this.view.state.doc;
-          let clickedLine = null as ReturnType<typeof doc.lineAt> | null;
-          try {
-            const domPos = this.view.posAtDOM(lineEl, 0);
-            if (domPos >= 0 && domPos <= doc.length) {
-              clickedLine = doc.lineAt(domPos);
-            }
-          } catch {
-            // ignore posAtDOM fallback
-          }
-          if (!clickedLine) {
-            const clickPos = this.view.posAtCoords({ x: event.clientX, y: event.clientY });
-            if (clickPos !== null) {
-              clickedLine = doc.lineAt(clickPos);
-            }
-          }
-          if (!clickedLine) {
-            // Fallback for clicks on empty `.cm-line` tail space when an interleaved block widget
-            // split the logical line into multiple `.cm-line` slices (where `posAtDOM(lineEl, 0)`
-            // throws or `posAtCoords` returns null): probe at the left edge of `.cm-content` on
-            // the same vertical `clientY` row!
-            const contentLeft = this.view.contentDOM.getBoundingClientRect().left;
-            const rowStartPos = this.view.posAtCoords({
-              x: contentLeft + 6,
-              y: event.clientY,
-            });
-            if (rowStartPos !== null) {
-              clickedLine = doc.lineAt(rowStartPos);
-            }
-          }
-          if (clickedLine) {
-            // Find the last span on `clickedLine` at/above `event.clientY` (`lastUpperSpan`) and
-            // any continuation span on the SAME logical line below `event.clientY` (`firstLowerSpan`).
-            let lastUpperSpan: PromptSpan | null = null;
-            let firstLowerSpan: PromptSpan | null = null;
-            for (const s of this.lastCst.spans) {
-              if (s.to <= clickedLine.from || s.from > clickedLine.to) continue;
-              const innerPos =
-                s.to > s.from ? Math.min(s.from + 1, doc.length) : Math.min(s.from, doc.length);
-              const c = this.view.coordsAtPos(innerPos, -1) ?? this.view.coordsAtPos(s.from, 1);
-              if (!c) continue;
-              if (event.clientY < c.top - 2) {
-                firstLowerSpan = s;
-                break;
-              }
-              lastUpperSpan = s;
-            }
-
-            if (lastUpperSpan && firstLowerSpan) {
-              // Case 1: Clicked the blank tail of an upper soft-wrapped / interleaved row that has
-              // more spans on the SAME logical line below it (`firstLowerSpan`).
-              let upperEndPos = firstLowerSpan.from;
-              while (
-                upperEndPos > clickedLine.from &&
-                /[ \t]/.test(doc.sliceString(upperEndPos - 1, upperEndPos))
-              ) {
-                upperEndPos -= 1;
-              }
-              const upperCoords = this.view.coordsAtPos(
-                Math.max(clickedLine.from, upperEndPos),
-                -1
+        if (lineEl) {
+          const hardBreakEl = lineEl.querySelector(".vpe-cm-hard-break") as HTMLElement | null;
+          if (hardBreakEl) {
+            const rect = hardBreakEl.getBoundingClientRect();
+            const onSameVisualRow =
+              event.clientY >= rect.top - 4 && event.clientY <= rect.bottom + 4;
+            if (onSameVisualRow && event.clientX >= rect.left - 1) {
+              event.preventDefault();
+              event.stopPropagation();
+              const linePos = this.view.posAtDOM(lineEl);
+              const line = this.view.state.doc.lineAt(
+                Math.max(0, Math.min(linePos, this.view.state.doc.length))
               );
-              const lastUpperCharCoords = this.view.coordsAtPos(
-                Math.max(clickedLine.from, lastUpperSpan.to - 1),
-                1
-              );
-              const upperInnerCoords = this.view.coordsAtPos(
-                Math.min(lastUpperSpan.from + 1, doc.length),
-                -1
-              );
-              const refRowCoords = lastUpperCharCoords ?? upperInnerCoords;
-              const validUpperCoords =
-                upperCoords &&
-                refRowCoords &&
-                Math.abs(upperCoords.top - refRowCoords.top) <= 6
-                  ? upperCoords
-                  : null;
-              const rowCoords = validUpperCoords ?? refRowCoords ?? upperCoords;
-              if (
-                rowCoords &&
-                event.clientY >= rowCoords.top - 5 &&
-                event.clientY <= rowCoords.bottom + 5 &&
-                event.clientX >=
-                  (validUpperCoords?.right ?? lastUpperCharCoords?.right ?? rowCoords.right) - 2
-              ) {
-                if (
-                  upperEndPos === lastUpperSpan.to &&
-                  upperEndPos < firstLowerSpan.from &&
-                  /[,，]/.test(doc.sliceString(upperEndPos, upperEndPos + 1))
-                ) {
-                  upperEndPos += 1;
-                }
-                event.preventDefault();
-                event.stopPropagation();
-                this.maybeInsertSpaceAfterBareComma();
-                this.cleanupUnusedTrailingNewline();
-                const insertPos = firstLowerSpan.from;
-                const upperEndedWithComma = /[,，]$/.test(
-                  doc.sliceString(clickedLine.from, upperEndPos)
-                );
-                this.suppressDocEvent = true;
-                try {
-                  if (firstLowerSpan.kind === "SENTENCE") {
-                    const hadSpaceGap = insertPos > upperEndPos;
-                    this.view.dispatch({
-                      changes: { from: upperEndPos, to: insertPos, insert: "\n" },
-                      selection: EditorSelection.cursor(upperEndPos, -1),
-                    });
-                    this.tempNewlinePos = upperEndPos;
-                    this.tempNewlineRestoreSpace = hadSpaceGap;
-                    this.lastCst = parsePromptCst(this.view.state.doc.toString(), this.dictKeys);
-                    const activeSp = upperEndedWithComma
-                      ? null
-                      : findActiveSpanAtPos(this.lastCst, upperEndPos);
-                    const activeR = activeSp ? { from: activeSp.from, to: activeSp.to } : null;
-                    opts.fsm.onCursorMove(upperEndPos, activeR);
-                    this.syncDecorations(opts.fsm.getActiveRange());
-                  } else {
-                    const caretPos = insertPos;
-                    this.view.dispatch({
-                      selection: EditorSelection.cursor(caretPos, -1),
-                    });
-                    opts.fsm.onCursorMove(caretPos, null);
-                    this.syncDecorations(null);
-                  }
-                } finally {
-                  this.suppressDocEvent = false;
-                }
-                this.view.focus();
-                return;
-              }
-            } else if (clickedLine.text.trim().length > 0) {
-              // Case 2: Clicked the blank tail of a REAL logical line's last visual row
-              // (`firstLowerSpan === null`, i.e. before a real `\n` or end of doc).
-              // Place the caret cleanly at `clickedLine.to` so typing at line end works normally
-              // without jumping into the next line.
-              const lastCharCoords =
-                clickedLine.to > clickedLine.from
-                  ? this.view.coordsAtPos(clickedLine.to - 1, 1)
-                  : this.view.coordsAtPos(clickedLine.to, -1);
-              if (
-                lastCharCoords &&
-                event.clientY >= lastCharCoords.top - 5 &&
-                event.clientY <= lastCharCoords.bottom + 5 &&
-                event.clientX >= lastCharCoords.right + 1
-              ) {
-                event.preventDefault();
-                event.stopPropagation();
-                this.maybeInsertSpaceAfterBareComma();
-                this.cleanupUnusedTrailingNewline();
-                const caretPos = clickedLine.to;
-                const endedWithComma = /[,，][ \t]*$/.test(clickedLine.text);
-                this.suppressDocEvent = true;
-                try {
-                  this.view.dispatch({
-                    selection: EditorSelection.cursor(caretPos, -1),
-                  });
-                  const activeSp = endedWithComma
-                    ? null
-                    : findActiveSpanAtPos(this.lastCst, caretPos);
-                  const activeR = activeSp ? { from: activeSp.from, to: activeSp.to } : null;
-                  opts.fsm.onCursorMove(caretPos, activeR);
-                  this.syncDecorations(opts.fsm.getActiveRange());
-                } finally {
-                  this.suppressDocEvent = false;
-                }
-                this.view.focus();
-                return;
-              }
+              this.view.dispatch({
+                selection: EditorSelection.cursor(line.to, -1),
+              });
+              this.view.focus();
+              return;
             }
           }
         }
-        if (event.detail >= 3) {
-          const clickPos = this.view.posAtCoords({ x: event.clientX, y: event.clientY });
-          const currentActive = opts.fsm.getActiveRange();
-          const targetRange =
-            currentActive &&
-            clickPos !== null &&
-            clickPos >= currentActive.from &&
-            clickPos <= currentActive.to
-              ? currentActive
-              : clickPos !== null
-              ? (() => {
-                  const sp = findActiveSpanAtPos(this.lastCst, clickPos);
-                  return sp ? { from: sp.from, to: sp.to } : null;
-                })()
-              : currentActive;
-          if (targetRange && targetRange.to > targetRange.from) {
-            event.preventDefault();
-            event.stopPropagation();
-            const docLen = this.view.state.doc.length;
-            const from = Math.max(0, Math.min(targetRange.from, docLen));
-            const to = Math.max(from, Math.min(targetRange.to, docLen));
-            this.view.dispatch({ selection: { anchor: from, head: to } });
-            this.view.focus();
-          }
-        }
-        return;
       }
-      // Clicks on empty space in .cm-content / .cm-scroller or on translation widgets
-      // exit editing state and blur instead of placing the cursor at the end of the doc.
-      if (
-        target === this.view.contentDOM ||
-        target === this.view.scrollDOM ||
-        target === this.view.dom ||
-        Boolean(target.closest(".vpe-cm-trans-wrap"))
-      ) {
-        if (!target.closest(".vpe-cm-trans-line")) {
+      // Triple-click on a text line selects the active semantic range (tag / sentence).
+      if (event.detail >= 3 && target.closest(".cm-line")) {
+        const clickPos = this.view.posAtCoords({ x: event.clientX, y: event.clientY });
+        const currentActive = this.getActiveRange();
+        const targetRange =
+          currentActive &&
+          clickPos !== null &&
+          clickPos >= currentActive.from &&
+          clickPos <= currentActive.to
+            ? currentActive
+            : clickPos !== null
+            ? (() => {
+                const sp = findActiveSpanAtPos(this.lastCst, clickPos);
+                return sp ? { from: sp.from, to: sp.to } : null;
+              })()
+            : currentActive;
+        if (targetRange && targetRange.to > targetRange.from) {
           event.preventDefault();
-        }
-        event.stopPropagation();
-        this.maybeInsertSpaceAfterBareComma();
-        this.cleanupUnusedTrailingNewline();
-        opts.fsm.onBlur(false);
-        // Clearing the semantic editing range also clears CodeMirror's text
-        // selection. Suppress cursor handling so collapsing it cannot reopen a range.
-        this.suppressDocEvent = true;
-        try {
-          this.view.dispatch({
-            selection: EditorSelection.cursor(this.view.state.selection.main.head),
-          });
-        } finally {
-          this.suppressDocEvent = false;
-        }
-        this.clearActiveSelection();
-        if (this.view.hasFocus) {
-          this.view.contentDOM.blur();
-        }
-        const activeEl = document.activeElement;
-        if (
-          activeEl instanceof HTMLElement &&
-          activeEl !== document.body &&
-          opts.isInternalToolbarElement(activeEl)
-        ) {
-          activeEl.blur();
+          event.stopPropagation();
+          const docLen = this.view.state.doc.length;
+          const from = Math.max(0, Math.min(targetRange.from, docLen));
+          const to = Math.max(from, Math.min(targetRange.to, docLen));
+          this.view.dispatch({ selection: { anchor: from, head: to } });
+          this.view.focus();
         }
       }
     };
     this.view.dom.addEventListener("mousedown", this.onEditorMouseDownCapture, true);
 
-    const tailHover = document.createElement("div");
-    tailHover.className = "vpe-cm-tail-hover";
-    tailHover.setAttribute("aria-hidden", "true");
-    this.view.scrollDOM.appendChild(tailHover);
-    this.tailHoverEl = tailHover;
-
-    this.onScrollerMouseLeave = () => {
-      if (this.tailHoverEl) {
-        this.tailHoverEl.style.opacity = "0";
-      }
-    };
-
-    this.onScrollerMouseMove = (event: MouseEvent) => {
-      if (!this.tailHoverEl) return;
-      if (event.buttons !== 0 || this.view.hasFocus) {
-        this.tailHoverEl.style.opacity = "0";
-        return;
-      }
-      const target = event.target as HTMLElement | null;
-      const lineEl = target?.closest(".cm-line") as HTMLElement | null;
-      if (!lineEl || lineEl.classList.contains("vpe-cm-blank-line")) {
-        this.tailHoverEl.style.opacity = "0";
-        return;
-      }
-      const doc = this.view.state.doc;
-      let lineStartPos = -1;
-      try {
-        lineStartPos = this.view.posAtDOM(lineEl, 0);
-      } catch {
-        const contentLeft = this.view.contentDOM.getBoundingClientRect().left;
-        const rowStartPos = this.view.posAtCoords({
-          x: contentLeft + 6,
-          y: event.clientY,
-        });
-        if (rowStartPos !== null) {
-          lineStartPos = rowStartPos;
-        }
-      }
-      if (lineStartPos < 0 || lineStartPos > doc.length) {
-        this.tailHoverEl.style.opacity = "0";
-        return;
-      }
-      const line = doc.lineAt(lineStartPos);
-      if (line.text.trim().length === 0) {
-        this.tailHoverEl.style.opacity = "0";
-        return;
-      }
-
-      // Support tail hover on BOTH real line ends AND soft-wrapped / interleaved visual rows:
-      // find the rightmost character on the visual row matching `event.clientY`.
-      const contentRect = this.view.contentDOM.getBoundingClientRect();
-      let rowEndCoords = this.view.coordsAtPos(line.to, -1);
-      let isRealLineEnd = true;
-
-      if (
-        !rowEndCoords ||
-        event.clientY < rowEndCoords.top - 4 ||
-        event.clientY > rowEndCoords.bottom + 4
-      ) {
-        // Find the last span on this logical line that sits on the hovered visual row (`clientY`)
-        let rowLastSpan: PromptSpan | null = null;
-        let rowNextSpan: PromptSpan | null = null;
-        for (const s of this.lastCst.spans) {
-          if (s.to <= line.from || s.from > line.to) continue;
-          const innerPos =
-            s.to > s.from ? Math.min(s.from + 1, doc.length) : Math.min(s.from, doc.length);
-          const c = this.view.coordsAtPos(innerPos, -1) ?? this.view.coordsAtPos(s.from, 1);
-          if (!c) continue;
-          if (event.clientY < c.top - 2) {
-            rowNextSpan = s;
-            break;
-          }
-          rowLastSpan = s;
-        }
-        if (!rowLastSpan) {
-          this.tailHoverEl.style.opacity = "0";
-          return;
-        }
-        let candidatePos = rowNextSpan ? rowNextSpan.from : line.to;
-        while (
-          candidatePos > line.from &&
-          /[ \t]/.test(doc.sliceString(candidatePos - 1, candidatePos))
-        ) {
-          candidatePos -= 1;
-        }
-        const candCoords = this.view.coordsAtPos(candidatePos, -1);
-        const spanEndCoords = this.view.coordsAtPos(Math.max(line.from, rowLastSpan.to - 1), 1);
-        const resolvedCoords =
-          candCoords &&
-          event.clientY >= candCoords.top - 4 &&
-          event.clientY <= candCoords.bottom + 4
-            ? candCoords
-            : spanEndCoords &&
-              event.clientY >= spanEndCoords.top - 4 &&
-              event.clientY <= spanEndCoords.bottom + 4
-            ? spanEndCoords
-            : null;
-        if (!resolvedCoords) {
-          this.tailHoverEl.style.opacity = "0";
-          return;
-        }
-        rowEndCoords = resolvedCoords;
-        isRealLineEnd = candidatePos === line.to;
-      }
-
-      const newlineOffset = isRealLineEnd && line.number < doc.lines ? 18 : 4;
-      const gapLeft = rowEndCoords.right + newlineOffset;
-      const gapWidth = contentRect.right - gapLeft;
-      if (
-        gapWidth >= 12 &&
-        event.clientX > rowEndCoords.right + 2 &&
-        event.clientX <= contentRect.right &&
-        event.clientY >= rowEndCoords.top - 1 &&
-        event.clientY <= rowEndCoords.bottom + 1
-      ) {
-        const scrollRect = this.view.scrollDOM.getBoundingClientRect();
-        const left = gapLeft - scrollRect.left + this.view.scrollDOM.scrollLeft;
-        const top = rowEndCoords.top - scrollRect.top + this.view.scrollDOM.scrollTop;
-        const height = Math.max(18, rowEndCoords.bottom - rowEndCoords.top);
-        this.tailHoverEl.style.left = `${Math.round(left)}px`;
-        this.tailHoverEl.style.top = `${Math.round(top)}px`;
-        this.tailHoverEl.style.width = `${Math.round(gapWidth)}px`;
-        this.tailHoverEl.style.height = `${Math.round(height)}px`;
-        this.tailHoverEl.style.opacity = "1";
-      } else {
-        this.tailHoverEl.style.opacity = "0";
-      }
-    };
-
-    this.view.scrollDOM.addEventListener("mousemove", this.onScrollerMouseMove);
-    this.view.scrollDOM.addEventListener("mouseleave", this.onScrollerMouseLeave);
-    this.view.scrollDOM.addEventListener("scroll", this.onScrollerMouseLeave, { passive: true });
-
     if (typeof ResizeObserver !== "undefined") {
       window.requestAnimationFrame(() => {
         this.lastOuterWidth = Math.round(opts.parent.clientWidth);
+        this.syncViewportWidthVar();
       });
       this.resizeObserver = new ResizeObserver((entries) => {
         const w = Math.round(entries[0]?.contentRect.width ?? 0);
+        this.syncViewportWidthVar();
         if (this.lastOuterWidth === 0) {
           this.lastOuterWidth = w;
           return;
         }
-        if (w > 0 && Math.abs(w - this.lastOuterWidth) > 12 && this.interleavedEntries.length > 0) {
+        if (w > 0 && Math.abs(w - this.lastOuterWidth) > 2 && this.interleavedEntries.length > 0) {
           this.lastOuterWidth = w;
+          this.measuredLines.clear();
+          // Hide interleaved translations immediately while resizing so wrapped lines reflow smoothly
+          if (this.lastInterleavedSignature !== "") {
+            this.lastInterleavedSignature = "";
+            this.view.dispatch({ effects: [setInterleavedTranslationsEffect.of([])] });
+          }
           if (this.resizeTimer !== null) window.clearTimeout(this.resizeTimer);
           this.resizeTimer = window.setTimeout(() => {
             this.resizeTimer = null;
-            this.applyInterleavedDeterministic(true);
-          }, 140);
+            this.applyInterleavedDeterministic(false);
+          }, 180);
         }
       });
       this.resizeObserver.observe(opts.parent);
     }
   }
 
+  private syncViewportWidthVar(): void {
+    const w = Math.round(this.view.scrollDOM.clientWidth);
+    if (w > 0) {
+      this.opts.parent.style.setProperty("--vpe-viewport-width", `${w}px`);
+    }
+  }
+
+  private emitHistoryState(state: EditorState): void {
+    this.opts.onHistoryChange?.(undoDepth(state) > 0, redoDepth(state) > 0);
+  }
+
+  private scheduleViewportMeasurement(): void {
+    if (this.resizeTimer !== null || this.viewportMeasurePending) return;
+    const doc = this.view.state.doc;
+    let hasUnmeasured = false;
+    for (const range of this.view.visibleRanges) {
+      const startLine = doc.lineAt(range.from).number;
+      const endLine = doc.lineAt(range.to).number;
+      for (let ln = startLine; ln <= endLine; ln++) {
+        if (!this.measuredLines.has(ln)) {
+          hasUnmeasured = true;
+          break;
+        }
+      }
+      if (hasUnmeasured) break;
+    }
+    if (!hasUnmeasured) return;
+    this.viewportMeasurePending = true;
+    this.requestMeasuredLineEndTranslations(() => {
+      this.viewportMeasurePending = false;
+    });
+  }
+
+  getActiveRange(): TextRange | null {
+    const r = this.view.state.field(activeRangeField, false);
+    return r ? { from: r.from, to: r.to } : null;
+  }
+
+  setReadOnly(readOnly: boolean): void {
+    if (this.readOnly === readOnly) return;
+    this.readOnly = readOnly;
+    if (readOnly) {
+      this.closeAutocomplete();
+    }
+    this.view.dispatch({
+      effects: [this.readOnlyComp.reconfigure(EditorState.readOnly.of(readOnly))],
+    });
+  }
+
+  undo(): boolean {
+    if (this.readOnly) return false;
+    return undo(this.view);
+  }
+
+  redo(): boolean {
+    if (this.readOnly) return false;
+    return redo(this.view);
+  }
+
   setDictKeys(keys: Set<string>): void {
     this.dictKeys = keys;
-    this.opts.fsm.setDictKeys(keys);
+    this.opts.commitTracker.setDictKeys(keys);
     if (this.view.hasFocus) {
       this.refreshSpans(this.view.state.selection.main.head);
+    } else {
+      this.lastCst = parsePromptCst(this.getText(), this.dictKeys);
+      this.syncDecorations(this.getActiveRange());
+      this.opts.onCstChange?.(this.lastCst);
     }
   }
 
@@ -1845,26 +1527,30 @@ export class VisualPromptCmEditor {
     const next = normalizeAppearance(raw);
     const layoutChanged =
       next.show_line_numbers !== this.appearance.show_line_numbers ||
-      next.word_wrap !== this.appearance.word_wrap;
+      next.trans_tag_font_size !== this.appearance.trans_tag_font_size;
+    const dupToggleChanged =
+      next.highlight_selection_matches !== this.appearance.highlight_selection_matches;
     this.appearance = next;
     this.opts.parent.classList.toggle("vpe-vscode-chrome", next.vscode_chrome_style);
+    this.opts.parent.dataset.activeBorder = next.active_inline_border_style ?? "none";
     this.view.dispatch({
       effects: [
         this.lineNumbersComp.reconfigure(next.show_line_numbers ? lineNumbers() : []),
-        this.activeLineComp.reconfigure(
-          next.highlight_active_line ? [highlightActiveLine(), activeLineSlicesPlugin] : []
-        ),
+        this.activeLineComp.reconfigure(next.highlight_active_line ? highlightActiveLine() : []),
         this.activeLineGutterComp.reconfigure(
           next.highlight_active_line_gutter ? highlightActiveLineGutter() : []
         ),
-        this.wordWrapComp.reconfigure(next.word_wrap ? EditorView.lineWrapping : []),
         this.bracketMatchComp.reconfigure(next.bracket_matching ? bracketMatchPlugin : []),
         this.selectionMatchComp.reconfigure(
           next.highlight_selection_matches ? selectionMatchPlugin : []
         ),
       ],
     });
+    if (dupToggleChanged) {
+      this.syncDecorations(this.getActiveRange());
+    }
     if (layoutChanged && this.interleavedEntries.length > 0) {
+      this.measuredLines.clear();
       this.lastInterleavedSignature = "";
       this.applyInterleavedDeterministic(false);
     }
@@ -1874,37 +1560,19 @@ export class VisualPromptCmEditor {
   // Closing the editor in that state will not trigger another CodeMirror blur.
   commitPendingEdit(): void {
     this.maybeInsertSpaceAfterBareComma();
-    this.cleanupUnusedTrailingNewline();
-    this.opts.fsm.onEscape();
-  }
-
-  private cleanupUnusedTrailingNewline(): void {
-    if (this.tempNewlinePos === null) {
-      return;
-    }
-    const pos = this.tempNewlinePos;
-    const restoreSpace = this.tempNewlineRestoreSpace;
-    this.tempNewlinePos = null;
-    this.tempNewlineRestoreSpace = false;
-    const doc = this.view.state.doc;
-    if (pos < 0 || pos >= doc.length) {
-      return;
-    }
-    if (doc.sliceString(pos, pos + 1) !== "\n") {
-      return;
-    }
-    this.suppressDocEvent = true;
-    try {
-      this.view.dispatch({
-        changes: { from: pos, to: pos + 1, insert: restoreSpace ? " " : "" },
-      });
-      this.lastCst = parsePromptCst(this.view.state.doc.toString(), this.dictKeys);
-    } finally {
-      this.suppressDocEvent = false;
-    }
+    this.opts.commitTracker.commitIfDirty(
+      this.view.state.doc.toString(),
+      this.lastCst,
+      "esc"
+    );
   }
 
   private maybeInsertSpaceAfterBareComma(): void {
+    if (this.readOnly) {
+      this.lastInputWasBareComma = false;
+      this.lastCommaPos = -1;
+      return;
+    }
     const shouldAutoSpace = this.opts.getAutoSpaceAfterComma?.() ?? true;
     if (!shouldAutoSpace || !this.lastInputWasBareComma) {
       this.lastInputWasBareComma = false;
@@ -1925,26 +1593,21 @@ export class VisualPromptCmEditor {
       return;
     }
 
-    this.suppressDocEvent = true;
-    try {
-      this.view.dispatch({
-        changes: { from: pos, to: pos, insert: " " },
-        selection: { anchor: pos + 1 },
-      });
-      const updatedText = this.view.state.doc.toString();
-      this.lastCst = parsePromptCst(updatedText, this.dictKeys);
-      this.opts.fsm.onTextInput(updatedText, null);
-      this.opts.onCstChange?.(this.lastCst);
-    } finally {
-      this.suppressDocEvent = false;
-    }
+    this.view.dispatch({
+      changes: { from: pos, to: pos, insert: " " },
+      selection: { anchor: pos + 1 },
+      annotations: [
+        Transaction.addToHistory.of(false),
+        skipActiveRangeSyncAnnotation.of(true),
+      ],
+    });
   }
 
   clearActiveSelection(): void {
     this.lastInputWasBareComma = false;
     this.lastCommaPos = -1;
+    this.selectionStack = [];
     this.closeAutocomplete();
-    this.opts.fsm.setActiveRange(null, true);
     this.syncDecorations(null);
   }
 
@@ -2020,7 +1683,7 @@ export class VisualPromptCmEditor {
   }
 
   applyAutocompleteItem(item: DictSearchItem): void {
-    if (!this.acState.open) return;
+    if (this.readOnly || !this.acState.open) return;
     const doc = this.view.state.doc;
     const docLen = doc.length;
     const from = Math.max(0, Math.min(this.acState.from, docLen));
@@ -2036,22 +1699,21 @@ export class VisualPromptCmEditor {
     const replaceTo = trailingDelimMatch ? to + trailingDelimMatch[0].length : to;
     const insertText = `${baseTag}, `;
     this.closeAutocomplete();
-    this.suppressDocEvent = true;
-    try {
-      this.view.dispatch({
-        changes: { from, to: replaceTo, insert: insertText },
-        selection: { anchor: from + insertText.length },
-      });
-      this.opts.fsm.applyDiscreteCommand(this.view.state.doc.toString());
-      this.refreshSpans(from + insertText.length);
-      this.view.focus();
-    } finally {
-      this.suppressDocEvent = false;
-    }
+    this.view.dispatch({
+      changes: { from, to: replaceTo, insert: insertText },
+      selection: { anchor: from + insertText.length },
+      effects: [setActiveRangeEffect.of(null)],
+      annotations: [
+        isolateHistory.of("full"),
+        skipActiveRangeSyncAnnotation.of(true),
+        commitReasonAnnotation.of("discrete_command"),
+      ],
+    });
+    this.view.focus();
   }
 
   applyFavoriteItem(item: FavoriteItem): void {
-    if (!this.acState.open) return;
+    if (this.readOnly || !this.acState.open) return;
     const doc = this.view.state.doc;
     const docLen = doc.length;
     const from = Math.max(0, Math.min(this.acState.from, docLen));
@@ -2066,19 +1728,42 @@ export class VisualPromptCmEditor {
     const replaceTo = trailingDelimMatch ? to + trailingDelimMatch[0].length : to;
     const insertText = endsWithSentencePunct ? content : `${content}, `;
     this.closeAutocomplete();
-    this.suppressDocEvent = true;
-    try {
-      this.view.dispatch({
-        changes: { from, to: replaceTo, insert: insertText },
-        selection: { anchor: from + insertText.length },
-      });
-      this.opts.fsm.applyDiscreteCommand(this.view.state.doc.toString());
-      this.refreshSpans(from + insertText.length);
-      this.view.focus();
-    } finally {
-      this.suppressDocEvent = false;
-    }
+    this.view.dispatch({
+      changes: { from, to: replaceTo, insert: insertText },
+      selection: { anchor: from + insertText.length },
+      effects: [setActiveRangeEffect.of(null)],
+      annotations: [
+        isolateHistory.of("full"),
+        skipActiveRangeSyncAnnotation.of(true),
+        commitReasonAnnotation.of("discrete_command"),
+      ],
+    });
+    this.view.focus();
     this.opts.onFavoriteUsed?.(item);
+  }
+
+  insertFavoriteText(content: string): boolean {
+    if (this.readOnly) return false;
+    const sel = this.view.state.selection.main;
+    const doc = this.view.state.doc;
+    const pos = sel.to;
+    const before = doc.sliceString(0, pos);
+    const needPrefix = before.trim().length > 0 && !/[,，\n]\s*$/.test(before);
+    const endsWithPunct = /[.!?。！？,\n]$/.test(content);
+    const insertText = `${needPrefix ? ", " : ""}${content}${endsWithPunct ? "" : ", "}`;
+    this.closeAutocomplete();
+    this.view.dispatch({
+      changes: { from: sel.from, to: sel.to, insert: insertText },
+      selection: { anchor: sel.from + insertText.length },
+      effects: [setActiveRangeEffect.of(null)],
+      annotations: [
+        isolateHistory.of("full"),
+        skipActiveRangeSyncAnnotation.of(true),
+        commitReasonAnnotation.of("discrete_command"),
+      ],
+    });
+    this.view.focus();
+    return true;
   }
 
   private scheduleAutocompleteQuery(explicit: boolean): void {
@@ -2233,6 +1918,24 @@ export class VisualPromptCmEditor {
     }
   }
 
+  private hasMidLineBlockWidgets(): boolean {
+    const decos = this.view.state.field(interleavedTranslationsField, false);
+    if (!decos || decos.size === 0) return false;
+    const doc = this.view.state.doc;
+    let found = false;
+    decos.between(0, doc.length, (from, _to, value) => {
+      if (found) return false;
+      const widget = value.spec?.widget as InterleavedTranslationWidget | undefined;
+      if (widget?.isFullBlock) return;
+      const line = doc.lineAt(Math.max(0, Math.min(from, doc.length)));
+      if (from < line.to) {
+        found = true;
+        return false;
+      }
+    });
+    return found;
+  }
+
   setInterleavedSpanTranslations(entries: TranslatedSpanEntry[]): void {
     this.interleavedEntries = entries;
     if (this.refineTimer !== null) {
@@ -2242,12 +1945,16 @@ export class VisualPromptCmEditor {
     if (entries.length === 0) {
       if (this.lastInterleavedSignature !== "") {
         this.lastInterleavedSignature = "";
+        this.measuredLines.clear();
         this.view.dispatch({ effects: [setInterleavedTranslationsEffect.of([])] });
       }
       return;
     }
-    this.lastOuterWidth = Math.round(this.opts.parent.clientWidth);
-    this.applyInterleavedDeterministic(false);
+    // If a width resize is actively in progress, defer rendering until resize settles.
+    if (this.resizeTimer !== null) {
+      return;
+    }
+    this.applyInterleavedDeterministic(this.hasMidLineBlockWidgets());
   }
 
   setBlockTranslation(fullTranslatedText: string): void {
@@ -2279,9 +1986,14 @@ export class VisualPromptCmEditor {
     const sig = placements
       .map((p) => {
         const alignedSig = p.alignedItems
-          ? p.alignedItems.map((it) => `${it.left}:${it.maxWidth}:${it.text}`).join("|")
+          ? p.alignedItems
+              .map(
+                (it) =>
+                  `${it.left}:${it.maxWidth}:${it.pending ? 1 : 0}:${it.source ?? ""}:${it.text}`
+              )
+              .join("|")
           : "";
-        return `${p.pos}:${p.side ?? 1}:${p.pending ? 1 : 0}:${p.isFullBlock ? 1 : 0}:${p.translatedText}:${alignedSig}`;
+        return `${p.pos}:${p.side ?? 1}:${p.pending ? 1 : 0}:${p.isFullBlock ? 1 : 0}:${p.translatedText}:${p.sentenceText ?? ""}:${p.sentencePending ? 1 : 0}:${alignedSig}`;
       })
       .join("\n");
     const activeDecos = this.view.state.field(interleavedTranslationsField, false);
@@ -2297,9 +2009,9 @@ export class VisualPromptCmEditor {
   }
 
   /**
-   * Greedy left-to-right horizontal alignment algorithm for tag translations:
-   * aligns each tag's translation directly underneath the tag's visual start X coordinate,
-   * while guaranteeing zero horizontal overlap and staying within the editor content width.
+   * Greedy left-to-right horizontal alignment algorithm for tag translations in logical-line
+   * content coordinates. Skips individual off-screen spans when `coordsAtPos` returns `null`
+   * instead of failing alignment for the entire line.
    */
   private computeAlignedTagItems(
     group: TranslatedSpanEntry[],
@@ -2308,12 +2020,14 @@ export class VisualPromptCmEditor {
     docLen: number
   ): AlignedTagItem[] | undefined {
     if (contentWidth <= 40) return undefined;
+    const fontSize = this.appearance.trans_tag_font_size ?? 11.5;
 
     const measured: Array<{
       text: string;
       rawLeft: number;
       textWidth: number;
       pending: boolean;
+      source: "dict" | "api";
     }> = [];
 
     for (const sp of group) {
@@ -2323,20 +2037,25 @@ export class VisualPromptCmEditor {
       const innerPos = sp.to > sp.from ? Math.min(sp.from + 1, docLen) : startPos;
       const startCoords = this.view.coordsAtPos(startPos, 1);
       const innerCoords = this.view.coordsAtPos(innerPos, -1);
-      if (!startCoords && !innerCoords) return undefined;
-      // If startCoords snapped to the end of the previous visual line across a block widget,
-      // this tag starts flush-left on the new visual line (rawLeft = 0).
-      const snappedPrevLine =
-        Boolean(startCoords && innerCoords) &&
-        Math.abs(startCoords!.top - innerCoords!.top) > 6;
-      const rawLeft = snappedPrevLine
-        ? 0
-        : Math.max(0, Math.round((startCoords ?? innerCoords)!.left - contentLeft));
+      if (!startCoords && !innerCoords) continue;
+      const rawLeft = Math.max(
+        0,
+        Math.round((startCoords ?? innerCoords)!.left - contentLeft)
+      );
+      const transSource: "dict" | "api" =
+        sp.source === "dict"
+          ? "dict"
+          : sp.source
+          ? "api"
+          : sp.kind === "DICT_TAG"
+          ? "dict"
+          : "api";
       measured.push({
         text,
         rawLeft,
-        textWidth: Math.ceil(measureTransTextWidth(text)),
+        textWidth: Math.ceil(measureTransTextWidth(text, fontSize)),
         pending: sp.pending,
+        source: transSource,
       });
     }
 
@@ -2344,14 +2063,15 @@ export class VisualPromptCmEditor {
     measured.sort((a, b) => a.rawLeft - b.rawLeft);
 
     const MIN_GAP = 8;
+    const effectiveRightEdge = Math.max(40, contentWidth - 4);
     const result: AlignedTagItem[] = [];
     let cursorX = 0;
 
     for (let i = 0; i < measured.length; i++) {
       const item = measured[i];
-      const nextRawLeft = i + 1 < measured.length ? measured[i + 1].rawLeft : contentWidth;
+      const nextRawLeft = i + 1 < measured.length ? measured[i + 1].rawLeft : effectiveRightEdge;
       const left = Math.max(item.rawLeft, cursorX);
-      const remainingToEdge = Math.max(20, contentWidth - left);
+      const remainingToEdge = Math.max(20, effectiveRightEdge - left);
       const slotWidth = Math.max(20, nextRawLeft - left - MIN_GAP);
       const reserveForRest = (measured.length - 1 - i) * 28;
       const fairShare =
@@ -2370,6 +2090,7 @@ export class VisualPromptCmEditor {
         maxWidth: Math.round(maxWidth),
         occupiedWidth: Math.ceil(occupied),
         pending: item.pending,
+        source: item.source,
       });
       cursorX = left + occupied + MIN_GAP;
     }
@@ -2377,12 +2098,6 @@ export class VisualPromptCmEditor {
     return result;
   }
 
-  /**
-   * Phase 1: Immediately dispatch logical-line placements synchronously so translations
-   * are guaranteed visible on frame 0 with zero dropped updates.
-   * Phase 2: After layout settles, refine multi-visual-line tag lines by grouping tags
-   * sharing the same visual top coordinate.
-   */
   private applyInterleavedDeterministic(clearFirst: boolean): void {
     if (this.interleavedEntries.length === 0) {
       return;
@@ -2393,146 +2108,113 @@ export class VisualPromptCmEditor {
       this.refineTimer = null;
     }
 
+    const scheduleMeasuredApply = () => {
+      this.requestMeasuredLineEndTranslations();
+    };
+
     if (clearFirst) {
-      // Only clear when container width actually changed so soft-wrap line breaks re-measure cleanly
       this.lastInterleavedSignature = "";
+      this.measuredLines.clear();
       this.view.dispatch({ effects: [setInterleavedTranslationsEffect.of([])] });
-      window.requestAnimationFrame(() => {
-        this.refineSoftWrappedTagLines();
-      });
+      window.requestAnimationFrame(scheduleMeasuredApply);
       return;
     }
 
-    // Single-pass aligned placement on next animation frame: avoids the Phase-1 -> Phase-2 layout jump
     const contentWidth = this.view.contentDOM.getBoundingClientRect().width;
     if (contentWidth > 40) {
-      window.requestAnimationFrame(() => {
-        this.refineSoftWrappedTagLines();
-      });
+      window.requestAnimationFrame(scheduleMeasuredApply);
       return;
     }
 
-    // Fallback if DOM has not been laid out yet (e.g. first mount before paint)
     this.refineTimer = window.setTimeout(() => {
       this.refineTimer = null;
-      this.refineSoftWrappedTagLines();
+      scheduleMeasuredApply();
     }, 32);
   }
 
-  private refineSoftWrappedTagLines(): void {
+  private requestMeasuredLineEndTranslations(onReadComplete?: () => void): void {
+    this.view.requestMeasure({
+      read: () => {
+        onReadComplete?.();
+        if (this.interleavedEntries.length === 0 || this.resizeTimer !== null) {
+          return null;
+        }
+        return {
+          doc: this.view.state.doc,
+          placements: this.computeLineEndPlacements(),
+        };
+      },
+      write: (measured) => {
+        if (!measured) return;
+        // Never call `view.dispatch()` synchronously inside `measure` (`read` or `write`);
+        // defer to a microtask so CM6 finishes its measure cycle first.
+        queueMicrotask(() => {
+          if (
+            this.interleavedEntries.length === 0 ||
+            this.resizeTimer !== null ||
+            this.view.state.doc !== measured.doc
+          ) {
+            return;
+          }
+          this.dispatchPlacementsIfChanged(measured.placements);
+        });
+      },
+    });
+  }
+
+  private computeLineEndPlacements(): InterleavedTranslationPlacement[] {
     if (this.interleavedEntries.length === 0) {
-      return;
+      return [];
     }
     const doc = this.view.state.doc;
     const docLen = doc.length;
-    const byLine = new Map<number, TranslatedSpanEntry[]>();
-    for (const entry of this.interleavedEntries) {
-      if (entry.from > docLen || entry.to > docLen) continue;
-      const arr = byLine.get(entry.lineIndex) ?? [];
-      arr.push(entry);
-      byLine.set(entry.lineIndex, arr);
-    }
-    const sortedLines = Array.from(byLine.entries()).sort((a, b) => a[0] - b[0]);
-    const refined: InterleavedTranslationPlacement[] = [];
-
-    for (const [lineIndex, spans] of sortedLines) {
-      const tagSpans = spans.filter((s) => s.kind !== "SENTENCE");
-      const sentenceSpans = spans.filter((s) => s.kind === "SENTENCE");
-
-      if (tagSpans.length > 0) {
-        const visualGroups: TranslatedSpanEntry[][] = [];
-        let currentGroup: TranslatedSpanEntry[] = [];
-        let currentTop: number | null = null;
-
-        for (const sp of tagSpans) {
-          // Measure inside the first character of the span (sp.from + 1, side -1) so an existing
-          // block widget sitting at the sp.from boundary never pulls this tag onto the previous line.
-          const innerPos =
-            sp.to > sp.from ? Math.min(sp.from + 1, docLen) : Math.min(sp.from, docLen);
-          const coords =
-            this.view.coordsAtPos(innerPos, -1) ??
-            this.view.coordsAtPos(Math.min(sp.from, docLen), 1);
-          const top: number | null = coords ? coords.top : currentTop;
-          if (
-            currentTop !== null &&
-            top !== null &&
-            Math.abs(top - currentTop) > 6 &&
-            currentGroup.length > 0
-          ) {
-            visualGroups.push(currentGroup);
-            currentGroup = [sp];
-            currentTop = top;
-          } else {
-            currentGroup.push(sp);
-            if (currentTop === null) {
-              currentTop = top;
-            }
-          }
+    const contentRect = this.view.contentDOM.getBoundingClientRect();
+    const contentWidth = contentRect.width;
+    const splitVisualRows = (tagSpans: TranslatedSpanEntry[]): TranslatedSpanEntry[][] => {
+      if (tagSpans.length <= 1) return [tagSpans];
+      const rows: TranslatedSpanEntry[][] = [];
+      let currentRow: TranslatedSpanEntry[] = [];
+      let currentTop: number | null = null;
+      for (const sp of tagSpans) {
+        const startPos = Math.min(sp.from, docLen);
+        const innerPos = sp.to > sp.from ? Math.min(sp.from + 1, docLen) : startPos;
+        const coords =
+          this.view.coordsAtPos(startPos, 1) ?? this.view.coordsAtPos(innerPos, -1);
+        if (!coords) {
+          currentRow.push(sp);
+          continue;
         }
-        if (currentGroup.length > 0) {
-          visualGroups.push(currentGroup);
-        }
-
-        const contentRect = this.view.contentDOM.getBoundingClientRect();
-        for (let gIdx = 0; gIdx < visualGroups.length; gIdx++) {
-          const group = visualGroups[gIdx];
-          const text = group
-            .map((g) => g.translatedText.trim())
-            .filter(Boolean)
-            .join("，");
-          if (!text) continue;
-          const last = group[group.length - 1];
-          let anchor = last.to;
-          let side: 1 | -1 = 1;
-          if (gIdx === visualGroups.length - 1 && sentenceSpans.length === 0) {
-            const lineNum = lineIndex + 1;
-            if (lineNum >= 1 && lineNum <= doc.lines) {
-              anchor = doc.line(lineNum).to;
-            }
-          } else {
-            if (anchor < docLen && /[,，]/.test(doc.sliceString(anchor, anchor + 1))) {
-              anchor += 1;
-            }
-            // Consume trailing spaces after comma so the next visual line starts flush-left
-            while (anchor < docLen && /[ \t]/.test(doc.sliceString(anchor, anchor + 1))) {
-              anchor += 1;
-            }
-            // Place mid-line block widget strictly BEFORE the first character of the next visual line
-            side = -1;
-          }
-          const alignedItems = this.computeAlignedTagItems(
-            group,
-            contentRect.left,
-            contentRect.width,
-            docLen
-          );
-          refined.push({
-            pos: anchor,
-            side,
-            translatedText: text,
-            pending: group.some((g) => g.pending),
-            alignedItems,
-          });
+        if (currentTop === null) {
+          currentTop = coords.top;
+          currentRow.push(sp);
+        } else if (Math.abs(coords.top - currentTop) <= 8) {
+          currentRow.push(sp);
+        } else {
+          if (currentRow.length > 0) rows.push(currentRow);
+          currentRow = [sp];
+          currentTop = coords.top;
         }
       }
-
-      // Always render each sentence's translation individually right beneath that sentence
-      for (const sp of sentenceSpans) {
-        const text = sp.translatedText.trim();
-        if (!text) continue;
-        let anchor = Math.min(sp.to, docLen);
-        while (anchor < docLen && /[ \t]/.test(doc.sliceString(anchor, anchor + 1))) {
-          anchor += 1;
+      if (currentRow.length > 0) rows.push(currentRow);
+      return rows.length > 0 ? rows : [tagSpans];
+    };
+    return buildLineEndTranslations(
+      doc,
+      this.interleavedEntries,
+      (tagGroup) => {
+        const aligned = this.computeAlignedTagItems(
+          tagGroup,
+          contentRect.left,
+          contentWidth,
+          docLen
+        );
+        if (aligned && tagGroup.length > 0) {
+          this.measuredLines.add(tagGroup[0].lineIndex + 1);
         }
-        refined.push({
-          pos: anchor,
-          translatedText: text,
-          pending: sp.pending,
-        });
-      }
-    }
-
-    this.dispatchPlacementsIfChanged(refined);
+        return aligned;
+      },
+      splitVisualRows
+    );
   }
 
   getText(): string {
@@ -2544,7 +2226,7 @@ export class VisualPromptCmEditor {
    * for the floating editing toolbar.
    */
   getActiveRangeAnchor(halfToolbarWidth = 104): { x: number; y: number; visible: boolean } | null {
-    const active = this.opts.fsm.getActiveRange();
+    const active = this.getActiveRange();
     if (!active || active.to <= active.from) {
       return null;
     }
@@ -2592,7 +2274,7 @@ export class VisualPromptCmEditor {
         range: { from: sel.from, to: sel.to },
       };
     }
-    const active = this.opts.fsm.getActiveRange();
+    const active = this.getActiveRange();
     if (active && active.to > active.from) {
       return {
         text: this.view.state.doc.sliceString(active.from, active.to),
@@ -2602,93 +2284,149 @@ export class VisualPromptCmEditor {
     return { text: this.getText(), range: null };
   }
 
+  /**
+   * External reload / node switch: replace full document without polluting undo history or emitting commit.
+   */
+  setText(newText: string): void {
+    this.closeAutocomplete();
+    this.opts.commitTracker.resetBaseline(newText);
+    this.view.dispatch({
+      changes: { from: 0, to: this.view.state.doc.length, insert: newText },
+      selection: { anchor: Math.min(this.view.state.selection.main.head, newText.length) },
+      effects: [setActiveRangeEffect.of(null)],
+      annotations: [
+        Transaction.addToHistory.of(false),
+        skipActiveRangeSyncAnnotation.of(true),
+      ],
+    });
+  }
+
+  /**
+   * Discrete full-document command (format, applyDiff) with isolated undo step.
+   */
+  replaceDocDiscrete(
+    newText: string,
+    reason: CommitReason = "discrete_command"
+  ): boolean {
+    if (this.readOnly) return false;
+    const current = this.getText();
+    if (newText === current) {
+      return false;
+    }
+    this.closeAutocomplete();
+    this.view.dispatch({
+      changes: { from: 0, to: this.view.state.doc.length, insert: newText },
+      selection: { anchor: Math.min(this.view.state.selection.main.head, newText.length) },
+      annotations: [
+        isolateHistory.of("full"),
+        commitReasonAnnotation.of(reason),
+      ],
+    });
+    return true;
+  }
+
   replaceActiveRangeLive(newSlice: string): boolean {
-    const active = this.opts.fsm.getActiveRange();
+    if (this.readOnly) return false;
+    const active = this.getActiveRange();
     if (!active) return false;
     const docLen = this.view.state.doc.length;
     const from = Math.max(0, Math.min(active.from, docLen));
     const to = Math.max(from, Math.min(active.to, docLen));
     const nextRange: TextRange = { from, to: from + newSlice.length };
 
-    this.suppressDocEvent = true;
-    try {
-      this.view.dispatch({
-        changes: { from, to, insert: newSlice },
-      });
-      const fullText = this.view.state.doc.toString();
-      this.lastCst = parsePromptCst(fullText, this.dictKeys);
-      this.opts.fsm.onTextInput(fullText, nextRange);
-      this.syncDecorations(nextRange);
-      this.opts.onCstChange?.(this.lastCst);
-    } finally {
-      this.suppressDocEvent = false;
-    }
+    this.view.dispatch({
+      changes: { from, to, insert: newSlice },
+      effects: [setActiveRangeEffect.of(nextRange)],
+      annotations: [skipActiveRangeSyncAnnotation.of(true)],
+    });
+    this.selectionStack = [nextRange];
+    this.syncDecorations(nextRange);
     return true;
   }
 
-  replaceDocSilently(newText: string): void {
-    this.suppressDocEvent = true;
-    try {
-      this.view.dispatch({
-        changes: { from: 0, to: this.view.state.doc.length, insert: newText },
-      });
-      this.lastCst = parsePromptCst(newText, this.dictKeys);
-      const pos = Math.min(this.view.state.selection.main.head, newText.length);
-      const span = findActiveSpanAtPos(this.lastCst, pos);
-      const range = span ? { from: span.from, to: span.to } : null;
-      this.opts.fsm.setActiveRange(range, true);
-      this.syncDecorations(range);
-      this.opts.onCstChange?.(this.lastCst);
-    } finally {
-      this.suppressDocEvent = false;
-    }
-  }
-
   expandSelection(): boolean {
-    const active = this.opts.fsm.getActiveRange();
+    const active = this.getActiveRange();
     if (!active) return false;
     const expanded = expandSelectionRange(this.lastCst, active);
     if (!expanded) return false;
-    this.opts.fsm.pushExpandedRange(expanded);
+    if (this.selectionStack.length === 0) {
+      this.selectionStack.push(active);
+    }
+    this.selectionStack.push(expanded);
     this.syncDecorations(expanded);
     return true;
   }
 
   shrinkSelection(): boolean {
-    const shrunk = this.opts.fsm.popShrinkRange();
+    if (this.selectionStack.length <= 1) {
+      return false;
+    }
+    this.selectionStack.pop();
+    const shrunk = this.selectionStack[this.selectionStack.length - 1] ?? null;
     this.syncDecorations(shrunk);
     return Boolean(shrunk);
   }
 
   toggleMuteActive(): boolean {
-    const active = this.opts.fsm.getActiveRange();
+    if (this.readOnly) return false;
+    const active = this.getActiveRange();
     if (!active || active.to <= active.from) return false;
-    const { text, newRange } = toggleInlineMute(this.getText(), active);
-    this.replaceDocSilently(text);
-    this.opts.fsm.setActiveRange(newRange, true);
-    this.opts.fsm.applyDiscreteCommand(text);
+    const cur = this.getText();
+    const { text, newRange } = toggleInlineMute(cur, active);
+    const replacement = text.slice(newRange.from, newRange.to);
+    this.view.dispatch({
+      changes: { from: active.from, to: active.to, insert: replacement },
+      selection: { anchor: newRange.to },
+      effects: [setActiveRangeEffect.of(newRange)],
+      annotations: [
+        isolateHistory.of("full"),
+        skipActiveRangeSyncAnnotation.of(true),
+        commitReasonAnnotation.of("discrete_command"),
+      ],
+    });
+    this.selectionStack = [newRange];
     this.syncDecorations(newRange);
     return true;
   }
 
   adjustWeightActive(delta: number): boolean {
-    const active = this.opts.fsm.getActiveRange();
+    if (this.readOnly) return false;
+    const active = this.getActiveRange();
     if (!active || active.to <= active.from) return false;
-    const { text, newRange } = adjustWeight(this.getText(), active, delta);
-    this.replaceDocSilently(text);
-    this.opts.fsm.setActiveRange(newRange, true);
-    this.opts.fsm.applyDiscreteCommand(text);
+    const cur = this.getText();
+    const { text, newRange } = adjustWeight(cur, active, delta);
+    const replacement = text.slice(newRange.from, newRange.to);
+    this.view.dispatch({
+      changes: { from: active.from, to: active.to, insert: replacement },
+      selection: { anchor: newRange.to },
+      effects: [setActiveRangeEffect.of(newRange)],
+      annotations: [
+        isolateHistory.of("full"),
+        skipActiveRangeSyncAnnotation.of(true),
+        commitReasonAnnotation.of("discrete_command"),
+      ],
+    });
+    this.selectionStack = [newRange];
     this.syncDecorations(newRange);
     return true;
   }
 
   deleteActive(): boolean {
-    const active = this.opts.fsm.getActiveRange();
+    if (this.readOnly) return false;
+    const active = this.getActiveRange();
     if (!active || active.to <= active.from) return false;
-    const cur = this.getText();
-    const next = cur.slice(0, active.from) + cur.slice(active.to);
-    this.replaceDocSilently(next);
-    this.opts.fsm.applyDiscreteCommand(next);
+    this.view.dispatch({
+      changes: { from: active.from, to: active.to, insert: "" },
+      selection: { anchor: active.from },
+      effects: [setActiveRangeEffect.of(null)],
+      annotations: [
+        isolateHistory.of("full"),
+        skipActiveRangeSyncAnnotation.of(true),
+        commitReasonAnnotation.of("discrete_command"),
+      ],
+    });
+    this.selectionStack = [];
+    this.syncDecorations(null);
     return true;
   }
 
@@ -2696,7 +2434,7 @@ export class VisualPromptCmEditor {
     this.lastCst = parsePromptCst(this.getText(), this.dictKeys);
     const span = findActiveSpanAtPos(this.lastCst, pos);
     const range = span ? { from: span.from, to: span.to } : null;
-    this.opts.fsm.setActiveRange(range, true);
+    this.selectionStack = range ? [range] : [];
     this.syncDecorations(range);
     this.opts.onCstChange?.(this.lastCst);
   }
@@ -2707,20 +2445,30 @@ export class VisualPromptCmEditor {
     const muteRanges = this.lastCst.spans
       .filter((s) => s.kind === "MUTE_BLOCK")
       .map((s) => ({ from: s.from, to: s.to }));
-    const sourceRanges = this.lastCst.spans
+    const sourceRanges: SourceRange[] = this.lastCst.spans
       .filter((s) => s.kind === "DICT_TAG" || s.kind === "UNKNOWN_TAG" || s.kind === "SENTENCE")
       .map((s) => {
-        if (s.kind === "SENTENCE") return { from: s.from, to: s.to, sentence: true };
+        if (s.kind === "SENTENCE") {
+          return { from: s.from, to: s.to, kind: "sentence" as const };
+        }
         let to = s.to;
-        // Include immediately following comma so a lone comma never wraps onto the next line
         if (to < docLen && /[,，]/.test(doc.sliceString(to, to + 1))) {
           to += 1;
         }
-        return { from: s.from, to, sentence: false };
+        return {
+          from: s.from,
+          to,
+          kind: s.kind === "UNKNOWN_TAG" ? ("unknown" as const) : ("dict" as const),
+        };
       });
+    const duplicateRanges =
+      this.view.state.selection.main.empty && this.appearance.highlight_selection_matches
+        ? computeDuplicateTagRanges(this.lastCst, activeRange, 100)
+        : [];
     this.view.dispatch({
       effects: [
         setActiveRangeEffect.of(activeRange),
+        setDuplicateRangesEffect.of(duplicateRanges),
         setMuteRangesEffect.of(muteRanges),
         setSourceRangesEffect.of(sourceRanges),
       ],
@@ -2753,17 +2501,12 @@ export class VisualPromptCmEditor {
   }
 
   destroy(): void {
-    this.cancelMouseGesture?.();
     if (this.refineTimer !== null) window.clearTimeout(this.refineTimer);
     if (this.resizeTimer !== null) window.clearTimeout(this.resizeTimer);
+    if (this.undoCommitTimer !== null) window.clearTimeout(this.undoCommitTimer);
     if (this.acTimer !== null) window.clearTimeout(this.acTimer);
     this.acAbort?.abort();
     this.view.dom.removeEventListener("mousedown", this.onEditorMouseDownCapture, true);
-    this.view.scrollDOM.removeEventListener("mousemove", this.onScrollerMouseMove);
-    this.view.scrollDOM.removeEventListener("mouseleave", this.onScrollerMouseLeave);
-    this.view.scrollDOM.removeEventListener("scroll", this.onScrollerMouseLeave);
-    this.tailHoverEl?.remove();
-    this.tailHoverEl = null;
     this.resizeObserver?.disconnect();
     this.view.destroy();
   }

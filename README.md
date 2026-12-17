@@ -101,7 +101,7 @@ Full screenshots · [Dashed border](./docs/images/feature-tour-dark/09-editing-d
 - **Unified Tag & Natural-Language Editor (CodeMirror 6)**
   - Seamlessly mixes comma-separated Danbooru tags and natural-language prose in a single plain-text view.
   - Inline weight adjustment (`(tag:1.1)`, step `±0.1`, auto-unwrap at `1.0`) and inline mute comments (`/* ... */`, automatically stripped with delimiter cleanup during node execution).
-  - Dual-tier undo: fine-grained `Ctrl+Z` while editing, squashed into a single atomic document history entry on commit.
+  - Unified native CodeMirror undo/redo (`Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z`) with isolated atomic steps for discrete commands (autocomplete, weight adjustment, mute, format, wrap lines, AI diff).
 - **Fast Local Danbooru Autocomplete**
   - Backed by SQLite FTS5 and a synced `ffdkj` Danbooru dictionary (one-click sync in Settings, customizable URL).
   - Supports multi-word tags, English/Chinese fuzzy match highlighting, optional `_` → space conversion, and `Tab` / click insertion with automatic `, ` suffix (`Enter` inserts a normal newline).
@@ -110,7 +110,7 @@ Full screenshots · [Dashed border](./docs/images/feature-tour-dark/09-editing-d
   - Known tags translate instantaneously from the local dictionary; unknown tags and sentences translate incrementally with content-hash caching via Bing, Alibaba, Youdao, LLM, or custom endpoints.
 - **VS Code-Style Editor Appearance & Quick Formatting**
   - `Alt+Shift+F` once formats tags/whitespace and refreshes translation; pressing `Alt+Shift+F` twice quickly prompts to split natural-language prose into one sentence per line.
-  - Configurable VS Code-style visuals & per-theme custom colors (each with an independent toggle in **Settings → Appearance**): active-line top/bottom hairline border, active line-number highlight, line numbers, word wrap, bracket matching (`()` `[]` `{}`), selection occurrence highlights, VS Code-style scrollbar/selection/caret, and custom editor/text/translation/gutter/selection colors.
+  - Single-line horizontal scroll layout with a one-shot **Wrap Lines** toolbar button (wraps long tag lines at commas and splits multi-sentence lines with real newlines without splitting single sentences), configurable VS Code-style visuals & per-theme custom colors (**Settings → Appearance**): active-line top/bottom hairline border, active line-number highlight, line numbers, bracket matching (`()` `[]` `{}`), cursor-on-tag duplicate highlights & selection occurrence highlights, VS Code-style scrollbar/selection/caret, soft-background active range highlight (with optional `dashed`/`solid` borders), and custom editor/text/translation/gutter/selection colors.
 - **Multi-Image Reference Preview (Up to 8 Images)**
   - Attach reference images via paste, drag-and-drop, local upload, or URL with thumbnail switching and lightbox zoom.
   - Preview metadata is stored in `node.properties.vpe_meta`, so swapping reference images never invalidates ComfyUI execution caching.

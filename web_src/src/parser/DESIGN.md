@@ -10,7 +10,7 @@ The parser preserves the original document alongside classified spans. Formattin
 
 - Pass raw text and a set of normalized keys. The result contains `rawText`, `spans` and `tagBlocks`. Lookup lowercases, unescapes bracket characters and folds underscores and whitespace into spaces. [cst.ts:parsePromptCst] [cst.ts:normalizeTagKey]
 - Cursor lookup includes the right endpoint and allows a trailing gap of spaces or tabs. Expansion requires an exact dictionary span and a larger containing tag block. [cst.ts:findActiveSpanAtPos] [cst.ts:expandSelectionRange]
-- Formatting normalizes line endings, collapses blank lines and separates runs of tags and sentences. Commas get a following space by default. The one-sentence wrapper forces `splitSentencesToLines`. [formatter.ts:formatPromptText] [formatter.ts:formatNaturalLanguageOneSentencePerLine]
+- Formatting normalizes line endings, collapses blank lines and separates runs of tags and sentences. Commas get a following space by default. The one-sentence wrapper forces `splitSentencesToLines`. `wrapLongLines` shares the CST line-grouping skeleton and inserts real `\n` breaks at comma boundaries for over-wide tag lines (measured by `visualColWidth`, CJK = 2 / ASCII = 1) and at CST sentence boundaries for multi-sentence lines, while never splitting a single sentence mid-sentence and preserving blank lines and cross-line `/* ... */` comments. [formatter.ts:formatPromptText] [formatter.ts:formatNaturalLanguageOneSentencePerLine] [formatter.ts:wrapLongLines] [formatter.ts:visualColWidth]
 
 ## Invariants
 

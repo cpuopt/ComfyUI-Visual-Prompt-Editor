@@ -90,8 +90,11 @@ export interface EditorColorPalette {
   editor_bg: string;
   text_color: string;
   tag_text_color: string;
+  unknown_tag_text_color: string;
   sentence_text_color: string;
   translation_text: string;
+  dict_translation_text: string;
+  api_translation_text: string;
   gutter_text: string;
   active_gutter_text: string;
   active_line_border: string;
@@ -110,8 +113,11 @@ export const EMPTY_EDITOR_COLOR_PALETTE: EditorColorPalette = {
   editor_bg: "",
   text_color: "",
   tag_text_color: "",
+  unknown_tag_text_color: "",
   sentence_text_color: "",
   translation_text: "",
+  dict_translation_text: "",
+  api_translation_text: "",
   gutter_text: "",
   active_gutter_text: "",
   active_line_border: "",
@@ -126,8 +132,11 @@ export const DEFAULT_LIGHT_COLOR_PREVIEW: EditorColorPalette = {
   editor_bg: "#ffffff",
   text_color: "#0a0a0a",
   tag_text_color: "#0a0a0a",
+  unknown_tag_text_color: "#52525b",
   sentence_text_color: "#0a0a0a",
   translation_text: "#8b8f99",
+  dict_translation_text: "#8b8f99",
+  api_translation_text: "#8b8f99",
   gutter_text: "#737373",
   active_gutter_text: "#237893",
   active_line_border: "#d4d4d8",
@@ -141,8 +150,11 @@ export const DEFAULT_DARK_COLOR_PREVIEW: EditorColorPalette = {
   editor_bg: "#0a0a0a",
   text_color: "#fafafa",
   tag_text_color: "#fafafa",
+  unknown_tag_text_color: "#a1a1aa",
   sentence_text_color: "#fafafa",
   translation_text: "#6e7482",
+  dict_translation_text: "#6e7482",
+  api_translation_text: "#6e7482",
   gutter_text: "#a1a1aa",
   active_gutter_text: "#c6c6c6",
   active_line_border: "#3f3f46",
@@ -156,7 +168,8 @@ export interface EditorAppearanceConfig {
   highlight_active_line: boolean;
   highlight_active_line_gutter: boolean;
   show_line_numbers: boolean;
-  word_wrap: boolean;
+  /** @deprecated Soft word-wrap has been removed in favor of horizontal scrolling + one-shot Wrap Lines. Kept optional for legacy config.json compatibility. */
+  word_wrap?: boolean;
   bracket_matching: boolean;
   highlight_selection_matches: boolean;
   vscode_chrome_style: boolean;
@@ -186,11 +199,11 @@ export const DEFAULT_EDITOR_APPEARANCE: EditorAppearanceConfig = {
   highlight_active_line: true,
   highlight_active_line_gutter: true,
   show_line_numbers: true,
-  word_wrap: true,
+  word_wrap: false,
   bracket_matching: true,
   highlight_selection_matches: true,
   vscode_chrome_style: true,
-  active_inline_border_style: "dashed",
+  active_inline_border_style: "none",
   active_inline_height_mode: "fit_text",
   active_inline_padding_x: 0,
   focus_glow_color: "#60a5fa",

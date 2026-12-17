@@ -2,7 +2,7 @@
 import { t } from "@/i18n";
 import { diffWords } from "diff";
 import { effortOptions, providersFor, modelLabel } from "@/ai/providers";
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from "vue";
 import { promptContext, readPromptKey } from "@/ai/promptContext";
 import { useModalFocus } from "../../modal/focus";
 import {
@@ -34,7 +34,7 @@ import {
   type AutocompleteState,
   VisualPromptCmEditor,
 } from "@/editor/cmEditor";
-import { EditStateMachine } from "@/editor/stateMachine";
+import { CommitTracker } from "@/editor/stateMachine";
 import { parsePromptCst } from "@/parser/cst";
 import {
   formatNaturalLanguageOneSentencePerLine,
@@ -216,18 +216,10 @@ function onFavoriteUsed(item: FavoriteItem) {
 }
 
 function onInsertFavoriteFromManager(item: FavoriteItem) {
-  if (!editor) return;
-  const view = editor.view;
-  const sel = view.state.selection.main;
-  const content = item.content;
-  const endsWithPunct = /[.!?。！？,\n]$/.test(content);
-  const insertText = endsWithPunct ? content : `${content}, `;
-  view.dispatch({
-    changes: { from: sel.from, to: sel.to, insert: insertText },
-    selection: { anchor: sel.from + insertText.length },
-  });
-  view.focus();
-  onFavoriteUsed(item);
+  if (!editor || isReadOnly.value) return;
+  if (editor.insertFavoriteText(item.content)) {
+    onFavoriteUsed(item);
+  }
 }
 const leftRailCollapsed = ref(false);
 const railStorageKey = "vpe_left_rail_collapsed";
@@ -294,7 +286,7 @@ const effectiveAppearance = computed<Partial<EditorAppearanceConfig> | undefined
 const editorColorStyleVars = computed<Record<string, string>>(() => {
   const vars: Record<string, string> = {};
   const app = effectiveAppearance.value;
-  const borderStyle = app?.active_inline_border_style;
+  const borderStyle = app?.active_inline_border_style ?? "none";
   if (borderStyle === "dashed" || borderStyle === "solid" || borderStyle === "none") {
     vars["--vpe-active-inline-border-style"] = borderStyle;
   }
@@ -356,10 +348,6 @@ const editorColorStyleVars = computed<Record<string, string>>(() => {
     }
     return "";
   };
-  const hasExplicitAlpha = (c: string) =>
-    c.toLowerCase() === "transparent" ||
-    c.toLowerCase().startsWith("rgba(") ||
-    (c.startsWith("#") && (c.length === 5 || c.length === 9));
 
   const editorBg = validColor(palette.editor_bg);
   if (editorBg) vars["--vpe-editor-bg"] = editorBg;
@@ -367,12 +355,18 @@ const editorColorStyleVars = computed<Record<string, string>>(() => {
   const textColor = validColor(palette.text_color);
   if (textColor) vars["--vpe-editor-fg"] = textColor;
   const tagColor = validColor(palette.tag_text_color);
+  const unknownTagColor = validColor(palette.unknown_tag_text_color);
   const sentenceColor = validColor(palette.sentence_text_color);
   if (tagColor) vars["--vpe-tag-fg"] = tagColor;
+  if (unknownTagColor) vars["--vpe-unknown-tag-fg"] = unknownTagColor;
   if (sentenceColor) vars["--vpe-sentence-fg"] = sentenceColor;
 
   const transText = validColor(palette.translation_text);
   if (transText) vars["--vpe-trans-text"] = transText;
+  const dictTransText = validColor(palette.dict_translation_text);
+  if (dictTransText) vars["--vpe-trans-dict-text"] = dictTransText;
+  const apiTransText = validColor(palette.api_translation_text);
+  if (apiTransText) vars["--vpe-trans-api-text"] = apiTransText;
 
   const gutterText = validColor(palette.gutter_text);
   if (gutterText) vars["--vpe-gutter-fg"] = gutterText;
@@ -385,19 +379,13 @@ const editorColorStyleVars = computed<Record<string, string>>(() => {
 
   const selectionBg = validColor(palette.selection_bg);
   if (selectionBg) {
-    if (hasExplicitAlpha(selectionBg)) {
-      vars["--vpe-selection-bg"] = selectionBg;
-      vars["--vpe-vscode-selection-bg"] = selectionBg;
-    } else {
-      vars["--vpe-selection-bg"] = `color-mix(in srgb, ${selectionBg} 42%, transparent)`;
-      vars["--vpe-vscode-selection-bg"] = `color-mix(in srgb, ${selectionBg} 48%, transparent)`;
-    }
+    vars["--vpe-selection-bg"] = selectionBg;
+    vars["--vpe-vscode-selection-bg"] = selectionBg;
   }
 
   const accentColor = validColor(palette.accent_color);
   if (accentColor) {
     vars["--vpe-highlight"] = accentColor;
-    vars["--vpe-highlight-soft"] = `color-mix(in srgb, ${accentColor} 10%, transparent)`;
     vars["--vpe-caret-color"] = accentColor;
   }
 
@@ -408,9 +396,7 @@ const editorColorStyleVars = computed<Record<string, string>>(() => {
 
   const activeInlineBg = validColor(palette.active_inline_bg);
   if (activeInlineBg) {
-    vars["--vpe-active-inline-bg"] = hasExplicitAlpha(activeInlineBg)
-      ? activeInlineBg
-      : `color-mix(in srgb, ${activeInlineBg} 24%, transparent)`;
+    vars["--vpe-active-inline-bg"] = activeInlineBg;
   }
 
   return vars;
@@ -442,7 +428,7 @@ let lastFormatShortcutAt = 0;
 const shellEl = ref<HTMLDivElement | null>(null);
 const { focused, owner } = useModalFocus(shellEl, () => {
   if (favoritesManagerOpen.value) favoritesManagerOpen.value = false;
-  else props.onClose();
+  else handleClose();
 });
 const focusShadow = computed(() => {
   if (!focused.value) return undefined;
@@ -462,20 +448,54 @@ const leftRailWrapEl = ref<HTMLDivElement | null>(null);
 const dockContainerEl = ref<HTMLDivElement | null>(null);
 
 // Core controllers
-const fsm = new EditStateMachine(props.initialText, props.dictKeys);
-watch(() => !!activeDiff.value || (llmLoading.value && !ai.tagger), (preview, previous) => {
-  if (preview) fsm.enterDiffPreview();
-  else if (previous) fsm.exitDiffPreview();
-}, { immediate: true, flush: "sync" });
+const commitTracker = new CommitTracker(props.initialText, props.dictKeys);
+const isReadOnly = computed(() => Boolean(activeDiff.value) || (llmLoading.value && !ai.tagger));
 let editor: VisualPromptCmEditor | null = null;
+watch(
+  isReadOnly,
+  (readOnly) => {
+    editor?.setReadOnly(readOnly);
+  },
+  { immediate: true, flush: "sync" }
+);
 const readPrompt = () => promptContext(editor?.getText() ?? "", dictKeysRef.value);
 provide(readPromptKey, readPrompt);
 let translation: TranslationController | null = null;
 let dockResizeObserver: ResizeObserver | null = null;
+let textSyncTimer: number | null = null;
+let pendingSyncText: string | null = null;
 
-function updateHistoryButtons() {
-  canUndo.value = fsm.canUndoDocument();
-  canRedo.value = fsm.canRedoDocument();
+function scheduleTextSync(text: string) {
+  pendingSyncText = text;
+  if (textSyncTimer !== null) {
+    window.clearTimeout(textSyncTimer);
+  }
+  textSyncTimer = window.setTimeout(() => {
+    textSyncTimer = null;
+    if (pendingSyncText !== null) {
+      const toSync = pendingSyncText;
+      pendingSyncText = null;
+      props.onTextSync(toSync);
+    }
+  }, 150);
+}
+
+function flushPendingTextSync() {
+  if (textSyncTimer !== null) {
+    window.clearTimeout(textSyncTimer);
+    textSyncTimer = null;
+  }
+  if (pendingSyncText !== null) {
+    const toSync = pendingSyncText;
+    pendingSyncText = null;
+    props.onTextSync(toSync);
+  }
+}
+
+function handleClose() {
+  editor?.commitPendingEdit();
+  flushPendingTextSync();
+  props.onClose();
 }
 
 function toggleTheme() {
@@ -490,6 +510,22 @@ function toggleTheme() {
 function setTranslationMode(mode: TranslationDisplayMode) {
   transMode.value = mode;
   props.onTranslationModeChange?.(mode);
+  if (mode === "interleaved") {
+    // Wait for Vue to unmount any split-pane layout so the editor reaches its final width
+    // before measuring visual line coordinates for interleaved translations.
+    editor?.setInterleavedSpanTranslations([]);
+    void nextTick(() => {
+      if (transMode.value !== "interleaved") return;
+      translation?.setMode(mode);
+      if (editor) {
+        void translation?.translateOnCommit(
+          parsePromptCst(editor.getText(), dictKeysRef.value),
+          config.value.translation.auto_translate_on_exit
+        );
+      }
+    });
+    return;
+  }
   translation?.setMode(mode);
   if (mode !== "off" && editor) {
     void translation?.translateOnCommit(
@@ -506,11 +542,10 @@ function onRefreshTranslation() {
 }
 
 function applyFormattedTextAndTranslate(formatted: string, statusText: string) {
-  if (!editor) return;
+  if (!editor || isReadOnly.value) return;
   const current = editor.getText();
   if (formatted !== current) {
-    editor.replaceDocSilently(formatted);
-    fsm.applyDiscreteCommand(formatted);
+    editor.replaceDocDiscrete(formatted, "discrete_command");
   }
   if (transMode.value === "off") {
     transMode.value = "interleaved";
@@ -699,21 +734,13 @@ function updateDockClearance() {
 
 // Editor actions
 function onUndo() {
-  const prev = fsm.undoDocument();
-  if (prev !== null) {
-    editor?.replaceDocSilently(prev);
-    props.onTextSync(prev);
-    updateHistoryButtons();
-  }
+  if (isReadOnly.value) return;
+  editor?.undo();
 }
 
 function onRedo() {
-  const next = fsm.redoDocument();
-  if (next !== null) {
-    editor?.replaceDocSilently(next);
-    props.onTextSync(next);
-    updateHistoryButtons();
-  }
+  if (isReadOnly.value) return;
+  editor?.redo();
 }
 
 
@@ -971,9 +998,9 @@ function onApplyDiff() {
   }
   const merged = copilot.applyDiffToFullText(editor.getText(), activeDiff.value, mode);
   ai.lastError = "";
-  editor.replaceDocSilently(merged);
-  fsm.exitDiffPreview(merged);
   activeDiff.value = null;
+  editor.setReadOnly(isReadOnly.value);
+  editor.replaceDocDiscrete(merged, "discrete_command");
   appendPreviewTranslation.value = null;
   statusMessage.value = tagging ? t("tagger_applied") : t('applied_ai_changes_as_one_undo_step');
 }
@@ -1258,7 +1285,7 @@ onMounted(() => {
       parent: cmHostEl.value,
       initialText: props.initialText,
       api: props.api,
-      fsm,
+      commitTracker,
       dictKeys: dictKeysRef.value,
       appearance: config.value.editor_appearance,
       getReplaceUnderscore: () => config.value.replace_underscore_with_space,
@@ -1266,6 +1293,11 @@ onMounted(() => {
       getFavorites: () => favorites.value,
       getFavoritesConfig: () => config.value.favorites,
       onFavoriteUsed: (item) => onFavoriteUsed(item),
+      onDocChange: (text) => scheduleTextSync(text),
+      onHistoryChange: (undoAvail, redoAvail) => {
+        canUndo.value = undoAvail;
+        canRedo.value = redoAvail;
+      },
       isInternalToolbarElement: (el) =>
         Boolean(
           el instanceof Node &&
@@ -1299,15 +1331,13 @@ onMounted(() => {
         }
       },
     });
+    editor.setReadOnly(isReadOnly.value);
     editor.view.scrollDOM.addEventListener("scroll", editorScrollHandler, { passive: true });
   }
 
-  fsm.onCommit((evt) => {
-    updateHistoryButtons();
-    props.onTextSync(evt.text);
+  commitTracker.onCommit((evt) => {
     void translation?.translateOnCommit(evt.cst, config.value.translation.auto_translate_on_exit);
   });
-  updateHistoryButtons();
 
   window.addEventListener("keydown", keyCaptureHandler, true);
   window.addEventListener("resize", windowResizeHandler);
@@ -1326,6 +1356,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   editor?.commitPendingEdit();
+  flushPendingTextSync();
   cancelAiSideResize?.();
   emitCurrentBounds();
   if (toolbarPosRaf !== null) {
@@ -1367,11 +1398,11 @@ onBeforeUnmount(() => {
               :has-diff="!!activeDiff"
               @run-tagger="onRunTagger"
               :is-dark="isDark"
-              @token-input="editor?.replaceActiveRangeLive($event)"
-              @composition-start="fsm.setComposing(true)"
+              @token-input="!isReadOnly && editor?.replaceActiveRangeLive($event)"
+              @composition-start="commitTracker.setComposing(true)"
               @composition-end="
-                fsm.setComposing(false);
-                editor?.replaceActiveRangeLive($event);
+                commitTracker.setComposing(false);
+                if (!isReadOnly) editor?.replaceActiveRangeLive($event);
               "
               @cancel-llm="onCancelLlm"
               @select-preview="onSelectNodePreview"
@@ -1412,7 +1443,7 @@ onBeforeUnmount(() => {
             <Button
               variant="ghost"
               size="icon"
-              :disabled="!canUndo"
+              :disabled="!canUndo || isReadOnly"
               :title="t('undo_ctrl_z')"
               @click="onUndo"
             >
@@ -1421,7 +1452,7 @@ onBeforeUnmount(() => {
             <Button
               variant="ghost"
               size="icon"
-              :disabled="!canRedo"
+              :disabled="!canRedo || isReadOnly"
               :title="t('redo_ctrl_y')"
               @click="onRedo"
             >
@@ -1522,7 +1553,7 @@ onBeforeUnmount(() => {
             >
               <Settings />
             </Button>
-            <Button variant="ghost" size="icon" :title="t('close_editor')" @click="onClose">
+            <Button variant="ghost" size="icon" :title="t('close_editor')" @click="handleClose">
               <X />
             </Button>
           </div>

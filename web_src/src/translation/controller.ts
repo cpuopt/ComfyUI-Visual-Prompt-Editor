@@ -21,6 +21,8 @@ export interface TranslatedSpanEntry {
   rawText: string;
   translatedText: string;
   pending: boolean;
+  /** Backend translation source: `"dict"` for dictionary hit, provider name for external API. */
+  source?: string;
 }
 
 export interface TranslationViewState {
@@ -196,6 +198,7 @@ export class TranslationController {
           rawText: span.rawText,
           translatedText: zh,
           pending: spanPending,
+          source: hit?.source,
         });
       }
 

@@ -1,49 +1,75 @@
 import { describe, expect, it, vi } from "vitest";
 import { VpeApiClient } from "../src/api/client";
-import { EditStateMachine } from "../src/editor/stateMachine";
+import { CommitTracker, type CommitEvent } from "../src/editor/stateMachine";
 import { parsePromptCst } from "../src/parser/cst";
 import { TranslationController } from "../src/translation/controller";
 
 const DICT = new Set(["1girl", "solo", "blue eyes"]);
 
-describe("EditStateMachine", () => {
-  it("squashes multiple keystrokes in RANGE_EDITING into 1 document undo step on range exit", () => {
-    const fsm = new EditStateMachine("1girl, solo", DICT);
-    const commits: string[] = [];
-    fsm.onCommit((evt) => commits.push(evt.text));
+describe("CommitTracker", () => {
+  it("emits commit only when text actually changed from committedText", () => {
+    const tracker = new CommitTracker("1girl, solo", DICT);
+    const events: CommitEvent[] = [];
+    tracker.onCommit((evt) => events.push(evt));
 
-    fsm.setActiveRange({ from: 0, to: 5 });
-    fsm.onTextInput("2girls, solo", { from: 0, to: 6 });
-    fsm.onTextInput("3girls, solo", { from: 0, to: 6 });
-    expect(fsm.getMode()).toBe("RANGE_EDITING");
-    expect(commits).toHaveLength(0);
+    // Unchanged text does not emit
+    expect(
+      tracker.commitIfDirty("1girl, solo", parsePromptCst("1girl, solo", DICT), "range_exit")
+    ).toBe(false);
+    expect(events).toHaveLength(0);
 
-    // Move cursor outside active range -> range-exit auto-commit
-    const committed = fsm.onCursorMove(10, { from: 8, to: 12 });
-    expect(committed).toBe(true);
-    expect(fsm.getMode()).toBe("IDLE_SELECT");
-    expect(commits).toEqual(["3girls, solo"]);
+    // Changed text emits once and updates baseline
+    const next = "2girls, solo";
+    expect(tracker.commitIfDirty(next, parsePromptCst(next, DICT), "range_exit")).toBe(true);
+    expect(events).toHaveLength(1);
+    expect(events[0].text).toBe(next);
+    expect(events[0].reason).toBe("range_exit");
 
-    // One document-level undo rolls back the entire range edit session
-    const undone = fsm.undoDocument();
-    expect(undone).toBe("1girl, solo");
+    // Repeating same text does not re-emit
+    expect(tracker.commitIfDirty(next, parsePromptCst(next, DICT), "blur")).toBe(false);
+    expect(events).toHaveLength(1);
   });
 
-  it("ignores blur during IME composition or internal toolbar focus", () => {
-    const fsm = new EditStateMachine("1girl", DICT);
-    fsm.setActiveRange({ from: 0, to: 5 });
-    fsm.onTextInput("1girl, smile", { from: 0, to: 12 });
+  it("suppresses commits while IME composition is active", () => {
+    const tracker = new CommitTracker("1girl", DICT);
+    const events: CommitEvent[] = [];
+    tracker.onCommit((evt) => events.push(evt));
 
-    fsm.setComposing(true);
-    expect(fsm.onBlur(false)).toBe(false);
-    expect(fsm.getMode()).toBe("RANGE_EDITING");
+    tracker.setComposing(true);
+    const next = "1girl, smile";
+    expect(tracker.commitIfDirty(next, parsePromptCst(next, DICT), "blur")).toBe(false);
+    expect(events).toHaveLength(0);
 
-    fsm.setComposing(false);
-    expect(fsm.onBlur(true)).toBe(false);
-    expect(fsm.getMode()).toBe("RANGE_EDITING");
+    tracker.setComposing(false);
+    expect(tracker.commitIfDirty(next, parsePromptCst(next, DICT), "blur")).toBe(true);
+    expect(events).toHaveLength(1);
+    expect(events[0].reason).toBe("blur");
+  });
 
-    expect(fsm.onBlur(false)).toBe(true);
-    expect(fsm.getMode()).toBe("IDLE_SELECT");
+  it("supports resetBaseline without emitting and handles discrete/esc/undo/redo reasons", () => {
+    const tracker = new CommitTracker("1girl", DICT);
+    const reasons: string[] = [];
+    tracker.onCommit((evt) => reasons.push(evt.reason));
+
+    tracker.resetBaseline("1girl, solo");
+    expect(
+      tracker.commitIfDirty("1girl, solo", parsePromptCst("1girl, solo", DICT), "esc")
+    ).toBe(false);
+
+    expect(
+      tracker.commitIfDirty("1girl, blue eyes", parsePromptCst("1girl, blue eyes", DICT), "discrete_command")
+    ).toBe(true);
+    expect(
+      tracker.commitIfDirty("1girl, solo", parsePromptCst("1girl, solo", DICT), "undo")
+    ).toBe(true);
+    expect(
+      tracker.commitIfDirty("1girl, blue eyes", parsePromptCst("1girl, blue eyes", DICT), "redo")
+    ).toBe(true);
+    expect(
+      tracker.commitIfDirty("1girl", parsePromptCst("1girl", DICT), "esc")
+    ).toBe(true);
+
+    expect(reasons).toEqual(["discrete_command", "undo", "redo", "esc"]);
   });
 });
 

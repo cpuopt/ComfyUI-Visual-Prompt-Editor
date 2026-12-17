@@ -20,6 +20,7 @@ import {
 import ChatPanel from "./ChatPanel.vue";
 import ModelSelect from "@/components/common/ModelSelect.vue";
 import EffortSelect from "@/components/common/EffortSelect.vue";
+import PlaceholderAutocomplete from "@/components/common/PlaceholderAutocomplete.vue";
 import { providersFor, modelGroups } from "@/ai/providers";
 import type { PublicConfig } from "@/types";
 import type { AIApplyMode, DiffPreviewSession } from "@/ai/copilot";
@@ -178,6 +179,7 @@ function onPaste(e: ClipboardEvent) {
 }
 
 function onInputKeydown(e: KeyboardEvent) {
+  if (e.defaultPrevented) return;
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     if (!props.llmLoading) {
@@ -641,6 +643,12 @@ onBeforeUnmount(() => window.removeEventListener("mousedown", handleOutsideClick
             @input="emit('update:instruction', ($event.target as HTMLTextAreaElement).value)"
             @keydown="onInputKeydown"
             @paste="onPaste"
+          />
+          <PlaceholderAutocomplete
+            :target="inputEl"
+            :model-value="instruction"
+            :is-dark="isDark"
+            @update:model-value="emit('update:instruction', $event)"
           />
           <Button
             variant="default"

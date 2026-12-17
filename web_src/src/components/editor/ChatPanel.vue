@@ -19,6 +19,7 @@ import ChatMarkdown from "@/components/ai-elements/ChatMarkdown.vue";
 import ChatDialog from "@/components/ai-elements/ChatDialog.vue";
 import ModelSelect from "@/components/common/ModelSelect.vue";
 import EffortSelect from "@/components/common/EffortSelect.vue";
+import PlaceholderAutocomplete from "@/components/common/PlaceholderAutocomplete.vue";
 
 import { providersFor, modelLabel } from "@/ai/providers";
 import type { PublicConfig } from "@/types";
@@ -29,6 +30,7 @@ const historyOpen = ref(false);
 const search = ref("");
 const fileInput = ref<HTMLInputElement | null>(null);
 const inputWrap = ref<HTMLElement | null>(null);
+const chatTextareaEl = ref<HTMLTextAreaElement | null>(null);
 const toast = ref("");
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let release: (() => void) | undefined;
@@ -111,6 +113,7 @@ function drop(event: DragEvent) {
   if (files.length) { event.preventDefault(); void upload(files); }
 }
 function keydown(event: KeyboardEvent) {
+  if (event.defaultPrevented) return;
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault(); if (canSend.value) void perform(() => generate());
   }
@@ -138,7 +141,11 @@ async function saveSettings() {
 }
 function showImage(value: ChatImage) { image.value = value; imageOpen.value = true; }
 watch(() => current.value?.id, () => { editOpen.value = false; settingsOpen.value = false; });
-onMounted(() => { release = chat.acquire(); void chat.reloadConfig().catch(() => {}); });
+onMounted(() => {
+  release = chat.acquire();
+  void chat.reloadConfig().catch(() => {});
+  chatTextareaEl.value = inputWrap.value?.querySelector("textarea") ?? null;
+});
 onBeforeUnmount(() => { release?.(); clearTimeout(toastTimer); });
 </script>
 
@@ -238,6 +245,7 @@ onBeforeUnmount(() => { release?.(); clearTimeout(toastTimer); });
           </Attachment>
         </div>
         <InputGroupTextarea v-model="draft" :placeholder="t('chat_placeholder')" :aria-label="t('chat_placeholder')" class="min-h-14 max-h-32 text-sm leading-relaxed" rows="2" @keydown="keydown" />
+        <PlaceholderAutocomplete v-model="draft" :target="chatTextareaEl" :is-dark="isDark" />
         <InputGroupAddon align="block-end" class="p-2 pt-0 gap-1 w-full">
           <Button variant="ghost" size="icon" :disabled="locked || busy" :title="t('chat_upload')" @click="fileInput?.click()"><Paperclip /></Button>
           <input ref="fileInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden @change="onFile" />
